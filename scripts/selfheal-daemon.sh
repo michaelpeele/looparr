@@ -193,6 +193,10 @@ start_daemon() {
   # A dedicated standby must not adopt the primary's tasks; it only reacts to
   # fresh foreign errored checkpoints. NODE_ENV=development matches the
   # documented host recipe; LOOPARR_SELFHEAL=1 is what actually arms spawning.
+  # Standby runs runners directly. Inherited prod bridge settings would route
+  # seed runs to an executor that may be absent.
+  unset LOOPARR_EXECUTOR_URL
+  unset LOOPARR_EXECUTOR_TOKEN
   export NODE_ENV=development
   export LOOPARR_SELFHEAL=1
   export LOOPARR_SELFHEAL_STANDBY=1
