@@ -889,7 +889,12 @@ function snapshotRuntime(project, rt) {
   if (rt.stepTask && Number.isInteger(Number(rt.stepTask.index)) && typeof rt.stepTask.text === 'string') {
     snapshot.stepTask = { index: Number(rt.stepTask.index), text: rt.stepTask.text };
   }
-  if (typeof rt.stepOutput === 'string' && rt.stepOutput) snapshot.stepOutput = rt.stepOutput;
+  if (typeof rt.stepOutput === 'string' && rt.stepOutput) {
+    snapshot.stepOutput = rt.stepOutput;
+    // Errored checkpoints preserve the newest output for the foreign healer.
+    // The head copy stays unchanged so crash/resume still gets early context.
+    if (rt.status === 'error') snapshot.stepOutputTail = rt.stepOutput;
+  }
   if (Number.isInteger(rt.modelIndex) && rt.modelIndex >= 0) snapshot.modelIndex = rt.modelIndex;
   if (Number.isInteger(rt.resumeRetryCount) && rt.resumeRetryCount >= 0) snapshot.resumeRetryCount = rt.resumeRetryCount;
   if (Number.isInteger(rt.transientKillRetryCount) && rt.transientKillRetryCount >= 0) snapshot.transientKillRetryCount = rt.transientKillRetryCount;
@@ -1397,7 +1402,7 @@ function healerPrompt(project, ctx, healer) {
     `Task: ${ctx.task || ''}`,
     `Error: ${autoResume.redactText(ctx.error || '', 800)}`,
     `Log tail: ${autoResume.redactText(String(ctx.logTail || '')
-      .split(/\r?\n/).slice(-40).join('\n'), 4000)}`,
+      .split(/\r?\n/).slice(-40).join('\n'), 4000, { keepTail: true })}`,
     `Repo: ${healer.repoRoot}`,
     `Worktree: ${healer.worktree}`,
     `Branch: ${healer.branch}`
@@ -1762,7 +1767,7 @@ function maybeHealForeignPrimary(project, rt) {
     foreign: true,
     error: intent.error,
     task: intent.currentTask || '',
-    logTail: intent.snapshot?.stepOutput || ''
+    logTail: intent.snapshot?.stepOutputTail || intent.snapshot?.stepOutput || ''
   });
 }
 
@@ -3038,7 +3043,11 @@ function sprintPromptBlock(entry) {
 }
 
 function redactedOutputTail(output, limit = 4000) {
-  return autoResume.redactText(String(output || '').split(/\r?\n/).slice(-40).join('\n'), limit);
+  return autoResume.redactText(
+    String(output || '').split(/\r?\n/).slice(-40).join('\n'),
+    limit,
+    { keepTail: true }
+  );
 }
 
 // Failure containment (R6): keep branch and worktree, surface a redacted
@@ -4642,6 +4651,7 @@ module.exports = {
   usesLooparrPromotion,
   isMetaPromptHandoff,
   selfHealingEnabled,
+  healerPrompt,
   maybeStartHealer,
   mergeHealerBranch,
   mergeBranchIntoRepo,
