@@ -174,6 +174,10 @@ function ensureRuntime(project) {
       // Bounded auto-requeue budget for transient SIGKILL/OOM/resource kills.
       // Persisted in the checkpoint; reset by a manual Retry/Start.
       transientKillRetryCount: 0,
+      // Bounded auto-continue budget for transient OpenCode transport failures.
+      // Persisted in the checkpoint; reset by a manual Retry/Start.
+      transientTransportRetryCount: 0,
+      transientTransportContinuePending: false,
       resumePriorStepOutput: '',
       resumeRetryLogDigest: readResumeRetryLogDigest(project),
       icon: null,
@@ -244,7 +248,7 @@ function findProject(id) {
 
 const rotationStore = require('./rotation-store');
 const authFailures = require('./auth-failures');
-const { classifyFailure, isTransientKill } = require('./failure');
+const { classifyFailure, isTransientKill, isTransientTransport } = require('./failure');
 
 // Opt-in error recovery: a non-looparr project whose step ends in error queues
 // exactly one 'recover' session per unique error fingerprint instead of parking
@@ -889,6 +893,8 @@ function snapshotRuntime(project, rt) {
   if (Number.isInteger(rt.modelIndex) && rt.modelIndex >= 0) snapshot.modelIndex = rt.modelIndex;
   if (Number.isInteger(rt.resumeRetryCount) && rt.resumeRetryCount >= 0) snapshot.resumeRetryCount = rt.resumeRetryCount;
   if (Number.isInteger(rt.transientKillRetryCount) && rt.transientKillRetryCount >= 0) snapshot.transientKillRetryCount = rt.transientKillRetryCount;
+  if (Number.isInteger(rt.transientTransportRetryCount) && rt.transientTransportRetryCount >= 0) snapshot.transientTransportRetryCount = rt.transientTransportRetryCount;
+  if (rt.transientTransportContinuePending === true) snapshot.transientTransportContinuePending = true;
   if (typeof rt.modelAttemptRunKey === 'string' && rt.modelAttemptRunKey) snapshot.modelAttemptRunKey = rt.modelAttemptRunKey;
   if (typeof rt.rateLimitBackoffKey === 'string' && rt.rateLimitBackoffKey) snapshot.rateLimitBackoffKey = rt.rateLimitBackoffKey;
   if (Number.isFinite(rt.cooloffUntil) && rt.cooloffUntil > 0) snapshot.cooloffUntil = rt.cooloffUntil;
@@ -2080,6 +2086,9 @@ function start(id, options = {}) {
     rt.resumeRetryCount = 0;
     // A manual Retry/Start also re-arms the transient-kill auto-requeue budget.
     rt.transientKillRetryCount = 0;
+    // ...and the transient-transport same-session continue budget.
+    rt.transientTransportRetryCount = 0;
+    rt.transientTransportContinuePending = false;
     // ...and the sprint provider-limit requeue budget.
     rt.sprintRateLimitRetries = 0;
     rt.resumeRetryLogDigest = '';
@@ -2310,6 +2319,53 @@ function commitRetry(project, rt, runner, phase, message) {
   return true;
 }
 
+// A narrow transient OpenCode transport failure (TLS/EPROTO/ECONNRESET/...)
+// can clear on its own: resume the SAME session with a literal `continue`
+// before model/runner failover. Gated tightly so terminal auth/cert-config
+// failures, waiting states, non-opencode runners and a missing session all
+// fall through to the existing failover/park path unchanged.
+function shouldRetryTransientTransport(project, rt, phase, runner) {
+  if (!runner || runner.id !== 'opencode') return false;
+  if (rt.recoveryContext) return false;
+  if (WAITING_STATUSES.has(rt.status)) return false;
+  // Only resumable normal steps; never plan-confirm/waiting or recover phases.
+  if (phase === RECOVER_PHASE || phase === 'planQuestions') return false;
+  if (phase !== 'seed' && phase !== 'analyze' && phase !== 'implement' && phase !== 'planWrite') return false;
+  if (!isTransientTransport(rt.stepOutput)) return false;
+  const sessionId = normalizeOpenCodeSessionId(rt.opencodeSessionId) || normalizeOpenCodeSessionId(rt.resumeSessionId);
+  if (!sessionId) return false;
+  if (rt.transientTransportRetryCount >= autoResume.TRANSIENT_TRANSPORT_RETRY_LIMIT) return false;
+  return true;
+}
+
+// Schedule a single same-session `continue` retry after a short cooldown. Reuses
+// the rateLimited+resumeAt countdown so the UI shows a 10s timer, and the wakeup
+// path (rateLimitRetry) flips the project back to idle when the timer elapses.
+function scheduleTransientTransportContinue(project, rt, phase, task, runner) {
+  const sessionId = normalizeOpenCodeSessionId(rt.opencodeSessionId) || normalizeOpenCodeSessionId(rt.resumeSessionId);
+  rt.transientTransportRetryCount += 1;
+  rt.transientTransportContinuePending = true;
+  rt.nextPhase = phase;
+  rt.currentTask = task.text;
+  rt.stepTask = task;
+  rt.resumeSessionId = sessionId;
+  rt.opencodeSessionId = sessionId;
+  rt.status = 'rateLimited';
+  const cooldown = autoResume.TRANSIENT_TRANSPORT_COOLDOWN_MS;
+  rt.resumeAt = Date.now() + cooldown;
+  rt.stepOutput = '';
+  rt.active = true;
+  const attempt = rt.transientTransportRetryCount;
+  appendLog(
+    project.id,
+    'system',
+    `↻ Transient transport failure; resuming same OpenCode session in ${Math.round(cooldown / 1000)}s with "continue" (attempt ${attempt}/${autoResume.TRANSIENT_TRANSPORT_RETRY_LIMIT}).`
+  );
+  writeCheckpointIntent(project, rt);
+  emitState();
+  rateLimitRetry(project, rt, cooldown);
+  return true;
+}
 // A failed step first tries another candidate: the next model for this runner,
 // then (when runner rotation is on) the next runner and its models. Auth,
 // entitlement and billing failures are terminal, and every candidate is tried
@@ -2510,6 +2566,10 @@ async function spawnRunnerAttempt(project, rt, runner, options) {
     rt.child = null;
     // Keep rt.paseoAgentId: an errored step checkpoints it so a restart can
     // resume the same Paseo agent; stop()/shutdown clear it explicitly.
+    // A narrow transient OpenCode transport failure resumes the SAME session
+    // with a literal `continue` before any model/runner failover.
+    if (code !== 0 && shouldRetryTransientTransport(project, rt, phase, runner)
+      && scheduleTransientTransportContinue(project, rt, phase, task, runner)) return;
     if (tryNextCandidate(project, rt, runner, phase, code)) return;
     handleClose(project, rt, code, task, phase, runner);
   });
@@ -2776,6 +2836,10 @@ function handleClose(project, rt, code, task, phase, runner) {
     }
 
     advanceRotationCursor(project, rt, phase, runner);
+    // A successful step clears the transient-transport continue budget so a later
+    // failure gets its own single same-session retry.
+    rt.transientTransportRetryCount = 0;
+    rt.transientTransportContinuePending = false;
     if (rt.paused) {
       rt.status = 'paused';
       rt.pauseAfterStep = false;
@@ -3633,12 +3697,24 @@ async function startStep(project) {
       throw new Error(`AUTH REQUIRED: ${(blocked && blocked.runnerLabel) || runner.label} needs sign-in. ${(blocked && blocked.hint) || authFailures.hintFor(runner.id)} Check home card.`);
     }
 
+    // Transient-transport same-session retry: a prior step failed on a narrow
+    // transport error and scheduled exactly one literal `continue` resume. Honor
+    // it only for a resumable opencode step; skip template/handoff/promotion
+    // injection and prior-step/preamble context, and reuse the same session.
+    const continueRetry = rt.transientTransportContinuePending === true
+      && runner.id === 'opencode'
+      && (phase === 'seed' || phase === 'analyze' || phase === 'implement' || phase === 'planWrite');
+    if (continueRetry) rt.transientTransportContinuePending = false;
+
     const loopDir = path.join(project.path, '.looparr');
     fs.mkdirSync(loopDir, { recursive: true });
     const promptFile = path.join(loopDir, 'next_prompt.txt');
     let prompt;
     let files = [];
-    if (phase === RECOVER_PHASE) {
+    if (continueRetry) {
+      prompt = 'continue';
+      files = [];
+    } else if (phase === RECOVER_PHASE) {
       // Recovery: fresh session, stale handoffs cleared so a leftover prompt is
       // never mistaken for the recovery agent's questions at close time.
       prompt = recoveryPrompt(project, rt);
@@ -3707,14 +3783,14 @@ async function startStep(project) {
     }
 
     let continuationMessage = '';
-    if (rt.restartContinuePending) {
+    if (!continueRetry && rt.restartContinuePending) {
       if (phase !== 'seed') continuationMessage = consumeRestartContinueMessage();
       rt.restartContinuePending = false;
     }
     // One-shot prior-step context from a restored snapshot: sanitize happens in
     // the auto-resume layer; consume it here exactly once and clear it before
     // the pre-spawn rt.stepOutput reset can touch anything.
-    const priorStepContext = (rt.resumePriorStepOutput && phase !== 'seed')
+    const priorStepContext = (!continueRetry && rt.resumePriorStepOutput && phase !== 'seed')
       ? `Prior-step context (sanitized output from the step this session resumes after):\n${rt.resumePriorStepOutput}`
       : '';
     rt.resumePriorStepOutput = '';
@@ -4334,6 +4410,12 @@ async function resumeOnStart() {
           && snap.transientKillRetryCount <= autoResume.TRANSIENT_KILL_RETRY_LIMIT) {
           rt.transientKillRetryCount = snap.transientKillRetryCount;
         }
+        if (Number.isInteger(snap.transientTransportRetryCount)
+          && snap.transientTransportRetryCount >= 0
+          && snap.transientTransportRetryCount <= autoResume.TRANSIENT_TRANSPORT_RETRY_LIMIT) {
+          rt.transientTransportRetryCount = snap.transientTransportRetryCount;
+        }
+        if (snap.transientTransportContinuePending === true) rt.transientTransportContinuePending = true;
         if (Number.isInteger(snap.modelIndex) && snap.modelIndex >= 0) rt.modelIndex = snap.modelIndex;
         if (typeof snap.modelAttemptRunKey === 'string') rt.modelAttemptRunKey = snap.modelAttemptRunKey;
         if (typeof snap.rateLimitBackoffKey === 'string') rt.rateLimitBackoffKey = snap.rateLimitBackoffKey;
@@ -4553,6 +4635,8 @@ module.exports = {
   resumeOnStart,
   writeCheckpointIntent,
   snapshotRuntime,
+  shouldRetryTransientTransport,
+  scheduleTransientTransportContinue,
   promptPreamble,
   injectPromotionRule,
   usesLooparrPromotion,

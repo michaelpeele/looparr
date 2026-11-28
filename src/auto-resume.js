@@ -86,6 +86,11 @@ const RESUME_RETRY_LIMIT = 1;
 // of parking for operator action. Defined once here; engine.js imports them.
 const TRANSIENT_KILL_RETRY_LIMIT = 3;
 const TRANSIENT_KILL_COOLDOWN_MS = 5 * 60 * 1000;
+// Transient OpenCode transport failure (TLS/EPROTO/ECONNRESET/...): resume the
+// SAME session with a literal `continue` once after a short cooldown, before
+// model/runner failover. Bounded to one attempt; terminal auth/cert wins.
+const TRANSIENT_TRANSPORT_RETRY_LIMIT = 1;
+const TRANSIENT_TRANSPORT_COOLDOWN_MS = 10 * 1000;
 const SNAPSHOT_MAX_ROTATION_ENTRIES = 50;
 const SNAPSHOT_MAX_PLAN_KEYS = 20;
 const SNAPSHOT_MAX_PLAN_STRING = 500;
@@ -139,6 +144,17 @@ function sanitizeSnapshot(input) {
     && input.transientKillRetryCount >= 0
     && input.transientKillRetryCount <= TRANSIENT_KILL_RETRY_LIMIT) {
     out.transientKillRetryCount = input.transientKillRetryCount;
+  }
+  // Bounded transient-transport retry counter: only finite integers in
+  // [0, TRANSIENT_TRANSPORT_RETRY_LIMIT] survive, so a crashed loop cannot
+  // widen the bound via the checkpoint. Absent field stays backward compatible.
+  if (Number.isInteger(input.transientTransportRetryCount)
+    && input.transientTransportRetryCount >= 0
+    && input.transientTransportRetryCount <= TRANSIENT_TRANSPORT_RETRY_LIMIT) {
+    out.transientTransportRetryCount = input.transientTransportRetryCount;
+  }
+  if (input.transientTransportContinuePending === true) {
+    out.transientTransportContinuePending = true;
   }
   if (typeof input.modelAttemptRunKey === 'string' && input.modelAttemptRunKey.trim()) {
     out.modelAttemptRunKey = input.modelAttemptRunKey.trim().slice(0, 128);
@@ -363,6 +379,8 @@ module.exports = {
   RESUME_RETRY_LIMIT,
   TRANSIENT_KILL_RETRY_LIMIT,
   TRANSIENT_KILL_COOLDOWN_MS,
+  TRANSIENT_TRANSPORT_RETRY_LIMIT,
+  TRANSIENT_TRANSPORT_COOLDOWN_MS,
   shouldCaptureResumeIntent,
   statePath,
   logPath,

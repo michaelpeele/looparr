@@ -6,7 +6,12 @@
 const TERMINAL_RE = /\b(?:401|403)\b|unauthorized|forbidden|invalid[ _-]?api[ _-]?key|incorrect api key|api key (?:is )?(?:invalid|missing)|payment required|billing|subscription|out of credits|insufficient (?:credits|funds|balance)|plan (?:limit|required|upgrade)|higher_plan/i;
 
 // Provider-shaped failures that another candidate may avoid.
-const RETRYABLE_RE = /\b(?:429|500|502|503|504)\b|too many requests|rate[ _-]?limit|quota (?:exceeded|reached)|usage limit|throttl|tokens per minute|budget (?:exhausted|exceeded)|max[\s-]?price (?:exceeded|reached)|spend(?:ing)? limit (?:exceeded|reached)|timed? out|timeout|ETIMEDOUT|ECONNRESET|ECONNREFUSED|socket hang up|model (?:not found|does not exist|unsupported|unavailable)|unsupported (?:field|property|parameter|model)|reasoning_details|provider error|overloaded|internal server error|service temporarily unavailable|all targets were skipped by pre-dispatch filters/i;
+const RETRYABLE_RE = /\b(?:429|500|502|503|504)\b|too many requests|rate[ _-]?limit|quota (?:exceeded|reached)|usage limit|throttl|tokens per minute|budget (?:exhausted|exceeded)|max[\s-]?price (?:exceeded|reached)|spend(?:ing)? limit (?:exceeded|reached)|timed? out|timeout|ETIMEDOUT|ECONNRESET|ECONNREFUSED|socket hang up|EPROTO|TLS handshake failed|fetch failed|EAI_AGAIN|ENOTFOUND|model (?:not found|does not exist|unsupported|unavailable)|unsupported (?:field|property|parameter|model)|reasoning_details|provider error|overloaded|internal server error|service temporarily unavailable|all targets were skipped by pre-dispatch filters/i;
+
+// Narrow transient OpenCode transport failures: TLS/protocol/connection resets
+// that clear on their own. Used to resume the SAME session with a literal
+// `continue` before model/runner failover. Terminal auth/cert-config text wins.
+const TRANSIENT_TRANSPORT_RE = /\bEPROTO\b|TLS handshake failed|SSL routines\s*:[^\n]*:(?:wrong version number|unexpected eof while reading|ssl\/tls alert handshake failure)|\bECONNRESET\b|\bETIMEDOUT\b|\bEAI_AGAIN\b|\bENOTFOUND\b|\bECONNREFUSED\b|socket hang up|fetch failed/i;
 
 // Transient process kills: SIGKILL / exit 137 (128+9), OOM, and resource/cgroup
 // kills of the agent CLI. Phrasing matches what engine.sprintExitFailure emits.
@@ -31,4 +36,14 @@ function isTransientKill(text) {
   return TRANSIENT_KILL_RE.test(value);
 }
 
-module.exports = { classifyFailure, isTransientKill, TERMINAL_RE, RETRYABLE_RE, TRANSIENT_KILL_RE };
+// True only for a narrow transient OpenCode transport failure (TLS/protocol/
+// connection reset) that is not also a terminal auth/cert-config failure.
+// Terminal always wins.
+function isTransientTransport(text) {
+  const value = String(text || '');
+  if (!value.trim()) return false;
+  if (TERMINAL_RE.test(value)) return false;
+  return TRANSIENT_TRANSPORT_RE.test(value);
+}
+
+module.exports = { classifyFailure, isTransientKill, isTransientTransport, TERMINAL_RE, RETRYABLE_RE, TRANSIENT_KILL_RE, TRANSIENT_TRANSPORT_RE };

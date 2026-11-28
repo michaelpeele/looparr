@@ -1,7 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { classifyFailure, isTransientKill } = require('../src/failure');
+const { classifyFailure, isTransientKill, isTransientTransport } = require('../src/failure');
 
 const isRateLimit = (text) => /\b429\b|rate[ _-]?limit/i.test(String(text));
 
@@ -13,12 +13,18 @@ const cases = [
   ['advance', 'Error: model not found', {}],
   ['advance', 'connect ECONNREFUSED 172.17.0.1:4187', {}],
   ['advance', 'read ECONNRESET', {}],
+  ['advance', 'write EPROTO (SSL routines:unexpected eof while reading)', {}],
+  ['advance', 'fetch failed: TLS handshake failed', {}],
+  ['advance', 'TypeError: fetch failed', {}],
+  ['advance', 'getaddrinfo EAI_AGAIN api.example.com', {}],
   ['advance', 'SessionError: Service temporarily unavailable: all targets were skipped by pre-dispatch filters', {}],
   ['advance', 'Error: Vibe budget exhausted.', {}],
   ['advance', 'max price exceeded', {}],
   ['advance', 'error: Free usage limit reached. Connect a provider or subscribe to OpenCode Go to keep going, or switch models.', {}],
   ['stop', 'Error: billing: subscription required', {}],
   ['stop', 'Error: 401 invalid api key', {}],
+  ['stop', '401 unauthorized ... TLS handshake failed', {}],
+  ['stop', 'invalid api key EPROTO', {}],
   ['stop', 'Error: 403 forbidden', {}],
   ['stop', 'payment required: out of credits', {}],
   ['stop', 'handoff missing', {}],
@@ -62,4 +68,28 @@ for (const text of nonKillCases) {
   assert.equal(isTransientKill(text), false, `non-kill ${JSON.stringify(text)}`);
 }
 
-console.log(`failure classification: ${cases.length} classify cases + ${transientCases.length + terminalKillCases.length + nonKillCases.length} transient-kill cases matched.`);
+// isTransientTransport: narrow OpenCode transport failures are retryable; a
+// terminal auth/cert-config failure that mentions the same text still wins.
+const transportCases = [
+  'write EPROTO (SSL routines:unexpected eof while reading)',
+  'fetch failed: TLS handshake failed',
+  'TypeError: fetch failed',
+  'getaddrinfo EAI_AGAIN api.example.com',
+  'read ECONNRESET',
+  'socket hang up'
+];
+for (const text of transportCases) {
+  assert.equal(isTransientTransport(text), true, `transient transport ${JSON.stringify(text)}`);
+}
+const terminalTransportCases = [
+  '401 unauthorized ... TLS handshake failed',
+  'invalid api key EPROTO'
+];
+for (const text of terminalTransportCases) {
+  assert.equal(isTransientTransport(text), false, `terminal wins ${JSON.stringify(text)}`);
+}
+for (const text of ['', 'handoff missing', 'SyntaxError: unexpected token']) {
+  assert.equal(isTransientTransport(text), false, `non-transport ${JSON.stringify(text)}`);
+}
+
+console.log(`failure classification: ${cases.length} classify cases + ${transientCases.length + terminalKillCases.length + nonKillCases.length} transient-kill cases + ${transportCases.length + terminalTransportCases.length + 3} transient-transport cases matched.`);
