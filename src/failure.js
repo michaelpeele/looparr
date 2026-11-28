@@ -18,6 +18,61 @@ const TRANSIENT_TRANSPORT_RE = /\bEPROTO\b|TLS handshake failed|SSL routines\s*:
 // Terminal (auth/billing/permission) text always wins over this class.
 const TRANSIENT_KILL_RE = /\bsigkill\b|\bexit(?:ed)?\b[^.\n]*\b137\b|\bcode 137\b|\boom\b|out of memory|memory (?:limit|pressure)|cgroup|resource[\s/_-]*(?:kill|limit|constraint)|killed by (?:the )?(?:oom|kernel|cgroup|resource)/i;
 
+// A provider 429 can name its own retry window. The structured form
+// (`{"code":"provider.free-limit","retryAfterMs":37688000}`) is milliseconds;
+// a `retry-after` header/key is seconds; prose (`reset after 1m`, `retry after
+// 30 seconds`, `try again in 2 hours`) carries its own unit.
+const RETRY_AFTER_MS_KEY_RE = /retry[_-]?after[_-]?ms["']?\s*[:=]\s*["']?(\d+(?:\.\d+)?)/i;
+const RETRY_AFTER_SECONDS_KEY_RE = /retry[_-]after["']?\s*[:=]\s*["']?(\d+(?:\.\d+)?)/i;
+const RETRY_AFTER_DURATION_RE = /(?:retry|reset|try)(?:\s+again)?\s+(?:after|in)\s+(\d+(?:\.\d+)?)\s*(ms|s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours)\b/i;
+
+const RETRY_AFTER_UNIT_MS = {
+  ms: 1,
+  s: 1000,
+  sec: 1000,
+  secs: 1000,
+  second: 1000,
+  seconds: 1000,
+  m: 60000,
+  min: 60000,
+  mins: 60000,
+  minute: 60000,
+  minutes: 60000,
+  h: 3600000,
+  hr: 3600000,
+  hrs: 3600000,
+  hour: 3600000,
+  hours: 3600000
+};
+
+// The wait the provider asked for, in milliseconds, or null when the text has
+// no retry window. Used to stop a free lane being re-hit before it is ready.
+function retryAfterMsFromText(text) {
+  const value = String(text || '');
+  if (!value.trim()) return null;
+
+  const msKey = RETRY_AFTER_MS_KEY_RE.exec(value);
+  if (msKey) {
+    const ms = Math.round(Number(msKey[1]));
+    if (Number.isFinite(ms) && ms > 0) return ms;
+  }
+
+  const secondsKey = RETRY_AFTER_SECONDS_KEY_RE.exec(value);
+  if (secondsKey) {
+    const seconds = Number(secondsKey[1]);
+    if (Number.isFinite(seconds) && seconds > 0) return Math.round(seconds * 1000);
+  }
+
+  const duration = RETRY_AFTER_DURATION_RE.exec(value);
+  if (duration) {
+    const amount = Number(duration[1]);
+    const unitMs = RETRY_AFTER_UNIT_MS[duration[2].toLowerCase()];
+    if (Number.isFinite(amount) && amount > 0 && unitMs) return Math.round(amount * unitMs);
+  }
+
+  return null;
+}
+
 function classifyFailure(text, { isRateLimit } = {}) {
   const value = String(text || '');
   if (!value.trim()) return 'stop';
@@ -55,4 +110,4 @@ function isTransientTransport(text) {
   return TRANSIENT_TRANSPORT_RE.test(value);
 }
 
-module.exports = { classifyFailure, isProviderFailure, isTransientKill, isTransientTransport, TERMINAL_RE, RETRYABLE_RE, TRANSIENT_KILL_RE, TRANSIENT_TRANSPORT_RE };
+module.exports = { classifyFailure, isProviderFailure, isTransientKill, isTransientTransport, retryAfterMsFromText, TERMINAL_RE, RETRYABLE_RE, TRANSIENT_KILL_RE, TRANSIENT_TRANSPORT_RE };

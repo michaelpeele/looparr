@@ -1,7 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { classifyFailure, isProviderFailure, isTransientKill, isTransientTransport } = require('../src/failure');
+const { classifyFailure, isProviderFailure, isTransientKill, isTransientTransport, retryAfterMsFromText } = require('../src/failure');
 
 const isRateLimit = (text) => /\b429\b|rate[ _-]?limit/i.test(String(text));
 
@@ -109,4 +109,20 @@ for (const text of ['', 'handoff missing', 'SyntaxError: unexpected token', 'Err
   assert.equal(isProviderFailure(text, { isRateLimit }), false, `not provider failure ${JSON.stringify(text)}`);
 }
 
-console.log(`failure classification: ${cases.length} classify cases + ${transientCases.length + terminalKillCases.length + nonKillCases.length} transient-kill cases + ${transportCases.length + terminalTransportCases.length + 3} transient-transport cases matched, ${providerFailureCases.length + 4} provider-failure cases matched.`);
+// retryAfterMsFromText: the provider's own retry window on a 429.
+const retryAfterCases = [
+  ['{"error":{"code":"provider.free-limit","retryAfterMs":37688000}}', 37688000],
+  ['retry_after_ms: 1500', 1500],
+  ['retry-after: 42', 42000],
+  ['Error: 429 too many requests (reset after 1m)', 60000],
+  ['429: retry after 30 seconds', 30000],
+  ['429: try again in 2 hours', 7200000]
+];
+for (const [text, expected] of retryAfterCases) {
+  assert.equal(retryAfterMsFromText(text), expected, `retry-after ${JSON.stringify(text)}`);
+}
+for (const text of ['', 'HTTP 429 Too Many Requests', 'SyntaxError: unexpected token']) {
+  assert.equal(retryAfterMsFromText(text), null, `no retry-after ${JSON.stringify(text)}`);
+}
+
+console.log(`failure classification: ${cases.length} classify cases + ${transientCases.length + terminalKillCases.length + nonKillCases.length} transient-kill cases + ${transportCases.length + terminalTransportCases.length + 3} transient-transport cases matched, ${providerFailureCases.length + 4} provider-failure cases matched, ${retryAfterCases.length + 3} retry-after cases matched.`);

@@ -248,7 +248,7 @@ function findProject(id) {
 
 const rotationStore = require('./rotation-store');
 const authFailures = require('./auth-failures');
-const { classifyFailure, isProviderFailure, isTransientKill, isTransientTransport } = require('./failure');
+const { classifyFailure, isProviderFailure, isTransientKill, isTransientTransport, retryAfterMsFromText } = require('./failure');
 
 // Opt-in error recovery: a non-looparr project whose step ends in error queues
 // exactly one 'recover' session per unique error fingerprint instead of parking
@@ -2291,13 +2291,25 @@ function shortCommand(command, args) {
   return `$ ${command} ${preview.join(' ')}`;
 }
 
-function rateLimitPauseMs() {
+// A 429 may carry the provider's own retry window (see retryAfterMsFromText).
+// Honor it instead of re-hitting the lane on the fixed pause, bounded by a
+// safety cap so an absurd value cannot park a project indefinitely.
+const MAX_RATE_LIMIT_PAUSE_MS = 12 * 60 * 60 * 1000;
+
+function rateLimitPauseMs(text) {
   const pauseSeconds = Math.max(5, Math.min(600, Number(config.settings.rateLimitPauseSeconds) || 60));
-  return pauseSeconds * 1000;
+  const configuredMs = pauseSeconds * 1000;
+  const providerMs = retryAfterMsFromText(text);
+  if (providerMs === null) return configuredMs;
+  return Math.min(MAX_RATE_LIMIT_PAUSE_MS, Math.max(configuredMs, providerMs));
 }
 
 function rateLimitRetry(project, rt, pauseMs) {
-  appendLog(project.id, 'system', `Provider backoff engaged. Retrying in ${Math.round(pauseMs / 1000)}s.`);
+  const providerMs = retryAfterMsFromText(rt.stepOutput);
+  const detail = providerMs !== null && providerMs !== pauseMs
+    ? ` (provider asked for ${Math.round(providerMs / 1000)}s)`
+    : '';
+  appendLog(project.id, 'system', `Provider backoff engaged. Retrying in ${Math.round(pauseMs / 1000)}s${detail}.`);
   setTimeout(() => {
     if (runtime.get(project.id) !== rt || !rt.resumeAt) return;
     if (Date.now() < rt.resumeAt) return;
@@ -2318,13 +2330,14 @@ function rateLimitBackoffKey(project, rt, phase, runnerId, model) {
 function pauseForRateLimitFailover(project, rt, phase, pauseMs, message) {
   appendLog(project.id, 'system', `${message} Backing off once before failover.`);
   rt.status = 'rateLimited';
-  rt.stepOutput = '';
   rt.resumeAt = Date.now() + pauseMs;
   rt.nextPhase = phase;
   rt.modelFallbackPending = true;
   rt.modelAttemptRunKey = runKeyFor(project, phase, rt.currentTask || '');
   emitState();
+  // Keep stepOutput until the backoff log has read the provider's window.
   rateLimitRetry(project, rt, pauseMs);
+  rt.stepOutput = '';
   return true;
 }
 
@@ -2411,7 +2424,7 @@ function tryNextCandidate(project, rt, runner, phase, code) {
   if (!rt.tried) rt.tried = new Set();
   const currentModel = models[rt.modelIndex] || '';
   rt.tried.add(`${runner.id}:${currentModel}`);
-  const pauseMs = rateLimitPauseMs();
+  const pauseMs = rateLimitPauseMs(rt.stepOutput);
   const backoffKey = rateLimitBackoffKey(project, rt, phase, runner.id, currentModel);
   const shouldBackoff = isRate && rt.rateLimitBackoffKey !== backoffKey;
   if (isRate && currentModel) rotationStore.markCooling(currentModel, Date.now() + pauseMs);
@@ -2793,7 +2806,7 @@ function handleRecoverClose(project, rt, code, task, runner) {
 function handleClose(project, rt, code, task, phase, runner) {
   try {
     if (code !== 0 && runner && runner.isRateLimit && runner.isRateLimit(rt.stepOutput)) {
-      const pauseMs = rateLimitPauseMs();
+      const pauseMs = rateLimitPauseMs(rt.stepOutput);
       const saturated = modelsFor(project, phase, runner)[rt.modelIndex] || '';
       if (saturated) rotationStore.markCooling(saturated, Date.now() + pauseMs);
       rt.status = 'rateLimited';
@@ -3159,7 +3172,7 @@ function sprintRateLimit(project, rt, entry, runner) {
   entry.status = 'failed';
   entry.endedAt = Date.now();
   if (entry.exitCode == null) entry.exitCode = 1;
-  const pauseMs = rateLimitPauseMs();
+  const pauseMs = rateLimitPauseMs(output);
   if (attempts < SPRINT_RATE_LIMIT_RETRY_LIMIT && entry.taskIndex != null) {
     rt.sprintRateLimitRetries = attempts + 1;
     rt.error = '';

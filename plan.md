@@ -314,3 +314,7 @@ Relevant files: `src/auth-failures.js` (new), `src/engine.js`, `src/failure.js`,
 - [x] Create a GitHub release tagged `v1.1`, incrementing from `v1.0` by `.1`, and build/publish the multi-arch Docker image using the Curatarr pattern with the same `v1.1` tag plus `latest` on GHCR. Verify the GitHub release tag, the GHCR package tag, the Docker package link, and the Docker button.
 - [x] Why does splitarr keep failing, with error. It says there is a work tree for review, do so merge and deploy
 - [x] TLS handshake continue retry — on narrow transient OpenCode transport failure, wait 10s and resume same session with literal `continue`; see [PLAN-tls-handshake-continue-retry.md](.project_documents/PLAN-tls-handshake-continue-retry.md)
+
+## Provider retry window batch
+
+- [x] Honor the provider's own retry window on a 429 instead of a fixed pause — see [PLAN-rate-limit-retry-after.md](.project_documents/PLAN-rate-limit-retry-after.md). Done 2026-11-28: `retryAfterMsFromText` in `src/failure.js` parses `retryAfterMs` / `retry_after_ms` (ms), `retry-after` (seconds) and prose windows (`reset after 1m`, `retry after 30 seconds`, `try again in 2 hours`); `rateLimitPauseMs(text)` in `src/engine.js` uses `max(configured, provider)` capped at 12 h and all three backoff sites pass their step output, with model cooling on the same window. `test-failure-classification` (9 new retry-after assertions), `test-self-heal`, `test-transient-transport-retry` and `npm test` green; promoted via `npm run restart:looparr` and verified in the container.
