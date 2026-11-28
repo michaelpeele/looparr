@@ -861,6 +861,15 @@ function clearHandoff(project) {
   }
 }
 
+function reseedMissingHandoff(project, rt, phase) {
+  rt.nextPhase = 'seed';
+  rt.status = 'idle';
+  rt.error = '';
+  clearHandoff(project);
+  appendLog(project.id, 'system', `↻ Reseed — missing .looparr/next_prompt.txt for ${phase} step.`);
+  emitState();
+}
+
 function clearCheckpointIntent(project) {
   const checked = autoResume.readIntent(project);
   if (!checked.ok || checked.intent.reason !== 'checkpoint') return false;
@@ -3544,7 +3553,13 @@ async function startStep(project) {
     if (sprintOn && phase === 'implement' && planLib.sprintOfTask(task)) {
       let handoff = '';
       try { handoff = fs.readFileSync(path.join(project.path, '.looparr', 'next_prompt.txt'), 'utf8').trim(); } catch { /* missing */ }
-      if (!handoff) throw new Error(`No .looparr/next_prompt.txt for sprint implement (${flags.sprint})`);
+      if (!handoff) {
+        reseedMissingHandoff(project, rt, phase);
+        rt.currentTask = '';
+        rt.stepTask = null;
+        clearCheckpointIntent(project);
+        return;
+      }
       const metaCheck = isMetaPromptHandoff(handoff);
       if (metaCheck.poisoned) {
         parkStepError(
@@ -3649,12 +3664,7 @@ async function startStep(project) {
       try { handoff = fs.readFileSync(promptFile, 'utf8').trim(); } catch { /* missing */ }
       if (!handoff) {
         if (phase === 'analyze' || phase === 'implement') {
-          rt.nextPhase = 'seed';
-          rt.status = 'idle';
-          rt.error = '';
-          clearHandoff(project);
-          appendLog(project.id, 'system', '↻ Reseed — missing .looparr/next_prompt.txt for ' + phase + ' step.');
-          emitState();
+          reseedMissingHandoff(project, rt, phase);
           return;
         }
         throw new Error(`No .looparr/next_prompt.txt for ${phase} step`);
@@ -4527,6 +4537,7 @@ module.exports = {
   planDocSlug,
   WAITING_STATUSES,
   hasHandoff,
+  reseedMissingHandoff,
   shouldReseedOnStart,
   handoffReadyForResume,
   applyHandoffRecovery,
