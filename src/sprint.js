@@ -210,6 +210,15 @@ function clearWorktreePath(repo, worktreePath) {
     output.push(String(error.message || error));
     return { ok: false, output: output.join('') };
   }
+  // Prune again after the directory is gone. The first prune could not clear a
+  // dead registration while its directory still existed, which made the later
+  // `git worktree add` fail with "already registered".
+  const prunedAgain = git(repo, ['worktree', 'prune']);
+  if (prunedAgain.stderr) output.push(prunedAgain.stderr);
+  if (worktreeEntryFor(repo, worktreePath)) {
+    output.push(`could not clear worktree registration at ${worktreePath}`);
+    return { ok: false, output: output.join('') };
+  }
   return { ok: true, output: output.join('') };
 }
 
