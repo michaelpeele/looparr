@@ -248,7 +248,7 @@ function findProject(id) {
 
 const rotationStore = require('./rotation-store');
 const authFailures = require('./auth-failures');
-const { classifyFailure, isTransientKill, isTransientTransport } = require('./failure');
+const { classifyFailure, isProviderFailure, isTransientKill, isTransientTransport } = require('./failure');
 
 // Opt-in error recovery: a non-looparr project whose step ends in error queues
 // exactly one 'recover' session per unique error fingerprint instead of parking
@@ -1528,6 +1528,20 @@ function healerAuditPhase(failedPhase) {
 // path overrides error/task/log context from the checkpoint intent, because
 // this engine's own runtime holds none of the primary's state.
 function maybeStartHealer(project, rt, failedPhase, opts = {}) {
+  const errorText = opts.error !== undefined ? String(opts.error || '') : (rt && rt.error) || '';
+  const logTail = opts.logTail !== undefined
+    ? String(opts.logTail || '')
+    : String((rt && rt.stepOutput) || '');
+  // A provider/transport failure is not a code defect: retry or failover owns
+  // it, and a healer round would only burn a model on the same limit.
+  if (isProviderFailure(`${errorText}\n${logTail}`)) {
+    appendLog(
+      project.id,
+      'system',
+      '… Provider/transport failure; no self-heal round (retry or failover handles it).'
+    );
+    return false;
+  }
   if (!selfHealingEnabled()) {
     const reason = selfHealDisabledReason();
     if (config.settings.selfHealing === true && reason) {
@@ -1552,8 +1566,6 @@ function maybeStartHealer(project, rt, failedPhase, opts = {}) {
   if (rt.healerLastExitAt && Date.now() - rt.healerLastExitAt < HEALER_COOLDOWN_MS) return false;
   const auditPhase = healerAuditPhase(failedPhase);
   const task = opts.task !== undefined ? String(opts.task || '') : (rt.currentTask || '');
-  const errorText = opts.error !== undefined ? String(opts.error || '') : (rt.error || '');
-  const logTail = opts.logTail !== undefined ? String(opts.logTail || '') : String(rt.stepOutput || '');
   const repoRoot = path.resolve(__dirname, '..');
   const runId = `${Date.now()}-${String(rt.token)}`;
   const branch = `looparr-selfheal-${runId}`;
@@ -1748,6 +1760,17 @@ function maybeHealForeignPrimary(project, rt) {
   }
   if (!decision.ok) return;
   const intent = decision.intent;
+  // The standby healer must not chase provider limits either: the primary's
+  // retry/failover owns those, and a healed branch cannot raise a free quota.
+  const failureText = `${intent.error || ''}\n${intent.snapshot?.stepOutputTail || intent.snapshot?.stepOutput || ''}`;
+  if (isProviderFailure(failureText)) {
+    appendLog(
+      project.id,
+      'system',
+      '… Provider/transport failure reported by the primary; no self-heal round.'
+    );
+    return;
+  }
   const digest = `${intent.runKey || ''}|${String(intent.error || '').slice(0, 300)}`;
   if (selfhealRoundState.digests[project.id] === digest) return;
   selfhealRoundState.digests[project.id] = digest;

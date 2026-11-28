@@ -1,7 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { classifyFailure, isTransientKill, isTransientTransport } = require('../src/failure');
+const { classifyFailure, isProviderFailure, isTransientKill, isTransientTransport } = require('../src/failure');
 
 const isRateLimit = (text) => /\b429\b|rate[ _-]?limit/i.test(String(text));
 
@@ -92,4 +92,21 @@ for (const text of ['', 'handoff missing', 'SyntaxError: unexpected token']) {
   assert.equal(isTransientTransport(text), false, `non-transport ${JSON.stringify(text)}`);
 }
 
-console.log(`failure classification: ${cases.length} classify cases + ${transientCases.length + terminalKillCases.length + nonKillCases.length} transient-kill cases + ${transportCases.length + terminalTransportCases.length + 3} transient-transport cases matched.`);
+// isProviderFailure: retry/failover-owned failures (429, 5xx, transport/TLS)
+// must never start a self-heal round; terminal auth/billing and code errors
+// still classify as 'stop' so a real defect can be healed.
+const providerFailureCases = [
+  'HTTP 429 Too Many Requests',
+  'error: Free usage limit reached. Connect a provider or subscribe to OpenCode Go to keep going, or switch models.',
+  'write EPROTO (SSL routines:unexpected eof while reading)',
+  'Error: EPROTO: The TLS handshake failed. Does the server speak TLS on this port?',
+  'Error: 503 service unavailable'
+];
+for (const text of providerFailureCases) {
+  assert.equal(isProviderFailure(text, { isRateLimit }), true, `provider failure ${JSON.stringify(text)}`);
+}
+for (const text of ['', 'handoff missing', 'SyntaxError: unexpected token', 'Error: 401 invalid api key']) {
+  assert.equal(isProviderFailure(text, { isRateLimit }), false, `not provider failure ${JSON.stringify(text)}`);
+}
+
+console.log(`failure classification: ${cases.length} classify cases + ${transientCases.length + terminalKillCases.length + nonKillCases.length} transient-kill cases + ${transportCases.length + terminalTransportCases.length + 3} transient-transport cases matched, ${providerFailureCases.length + 4} provider-failure cases matched.`);

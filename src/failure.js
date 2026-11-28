@@ -27,6 +27,15 @@ function classifyFailure(text, { isRateLimit } = {}) {
   return 'stop';
 }
 
+// True for provider/transport failures that retry or failover can clear but a
+// code fix cannot: rate limits, 429/5xx, timeouts and transient TLS/transport
+// errors. Terminal auth/billing text classifies as 'stop', so it never matches.
+function isProviderFailure(text, { isRateLimit } = {}) {
+  const value = String(text || '');
+  if (!value.trim()) return false;
+  return classifyFailure(value, { isRateLimit }) === 'advance';
+}
+
 // True only for a transient SIGKILL/OOM/resource kill that is not also a
 // terminal auth/billing/permission failure. Terminal always wins.
 function isTransientKill(text) {
@@ -46,4 +55,4 @@ function isTransientTransport(text) {
   return TRANSIENT_TRANSPORT_RE.test(value);
 }
 
-module.exports = { classifyFailure, isTransientKill, isTransientTransport, TERMINAL_RE, RETRYABLE_RE, TRANSIENT_KILL_RE, TRANSIENT_TRANSPORT_RE };
+module.exports = { classifyFailure, isProviderFailure, isTransientKill, isTransientTransport, TERMINAL_RE, RETRYABLE_RE, TRANSIENT_KILL_RE, TRANSIENT_TRANSPORT_RE };

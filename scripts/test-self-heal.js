@@ -132,6 +132,8 @@ function testEngine() {
   assertIncludes(engine, 'HEALER_MAX_ROUNDS = 1', 'one-round cap constant');
   assertIncludes(engine, "failedPhase === HEALER_PHASE", 'healer never recurses');
   assertIncludes(engine, 'rt.healerLastExitAt && Date.now() - rt.healerLastExitAt < HEALER_COOLDOWN_MS', 'cooldown gate');
+  assertIncludes(engine, 'isProviderFailure(`${errorText}\\n${logTail}`)', 'provider failures never self-heal');
+  assertIncludes(engine, 'isProviderFailure(failureText)', 'standby healer skips provider failures');
   assertIncludes(engine, "'worktree', 'add', '-b', branch, worktree, 'HEAD'", 'worktree isolation');
   assertIncludes(engine, "path.join(repoRoot, '.looparr', 'selfheal', runId)", 'worktree lives under .looparr');
   assertIncludes(engine, 'HEALER_CYCLES_REQUIRED = 2', 'two-cycle validation');
