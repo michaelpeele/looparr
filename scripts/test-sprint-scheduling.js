@@ -268,6 +268,12 @@ function testEngineWiringAssertions() {
   assertOk(src.includes('sprintValidation.child.kill'), 'stop() kills the validation child');
   assertOk(src.includes('sprintTaskBranchesInOrder'), 'end-of-sprint merge helper exists');
   assertOk(step.includes('nextPhase = \'seed\''), 'sprint interception reseeds the phase machine');
+  const finishStart = src.indexOf('function finishSprintRun(');
+  assertOk(finishStart !== -1, 'finishSprintRun exists');
+  const finish = src.slice(finishStart, src.indexOf('\nfunction ', finishStart + 1));
+  assertOk(finish.includes('rt.nextPhase = \'seed\''), 'successful sprint retry returns phase machine to seed');
+  assertOk(finish.includes('rt.currentTask = \'\''), 'successful sprint retry clears current task');
+  assertOk(finish.includes('clearCheckpointIntent(project)'), 'successful sprint retry clears stale checkpoint intent');
   assertOk(src.includes('sprintPromptBlock'), 'sprint prompt block exists for prompt injection');
   assertOk(src.includes('sprintTestCommand') || src.includes('testCommand'), 'validation uses the configured sprint test command');
   assertOk(!/(^|[^-.])\b(git\s+push\b)/.test(src), 'engine never pushes to a remote');

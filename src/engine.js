@@ -3148,6 +3148,11 @@ function finishSprintRun(project, rt, entry, flags) {
   rt.sprintRuns = rt.sprintRuns.filter((run) => run !== entry);
   // A finished task starts the next one with a fresh provider-limit budget.
   rt.sprintRateLimitRetries = 0;
+  // Failure checkpoints keep the implement phase for healer context. A
+  // successful retry must return to seed before the next task starts.
+  rt.nextPhase = 'seed';
+  rt.currentTask = '';
+  clearCheckpointIntent(project);
   gitStateCache.delete(project.id);
   appendLog(project.id, 'system', `✓ Sprint task done: ${entry.taskText}`);
   emitState();
