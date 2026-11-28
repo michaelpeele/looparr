@@ -126,6 +126,8 @@ run('transient kill below the limit requeues with cooldown', () => {
   assert.ok(entry.worktree, 'worktree preserved for review');
   assert.equal(rt.sprintPending.length, 1, 'task requeued for a fresh branch');
   assert.equal(rt.sprintPending[0].taskText, 'task A', 'requeued the failed task');
+  assert.equal(rt.nextPhase, 'implement', 'failure stays in implement phase');
+  assert.equal(rt.currentTask, 'task A', 'failed task stays in checkpoint context');
 });
 
 run('repeated transient kills park at the limit', () => {
@@ -144,6 +146,8 @@ run('repeated transient kills park at the limit', () => {
   assert.equal(rt.status, 'error', 'parks in error after the bound');
   assert.equal(rt.active, false, 'inactive after the bound');
   assert.equal(rt.transientKillRetryCount, autoResume.TRANSIENT_KILL_RETRY_LIMIT, 'counter stays at the bound');
+  assert.equal(rt.nextPhase, 'implement', 'parked failure stays in implement phase');
+  assert.equal(rt.currentTask, 'task final', 'parked failure keeps its task');
 });
 
 run('terminal text in a kill parks instead of requeueing', () => {
@@ -171,6 +175,34 @@ run('non-transient failures still park (no requeue)', () => {
   assert.equal(rt.active, false, 'ordinary failure is inactive');
   assert.equal(rt.transientKillRetryCount, 0, 'ordinary failure does not touch the counter');
   assert.equal(rt.sprintPending.length, 0, 'ordinary failure is not requeued');
+});
+
+run('sprint failure checkpoints record the implement phase', () => {
+  const previousAllow = process.env.LOOPARR_ALLOW_RESUME_INTENT;
+  process.env.LOOPARR_ALLOW_RESUME_INTENT = '1';
+  try {
+    const { project, rt } = makeRuntime();
+    project.autoResumeOnStart = true;
+    const failure = engine.sprintExitFailure(137, null);
+    const requeueEntry = makeEntry('task checkpoint requeue');
+    engine.sprintRunFailed(project, rt, requeueEntry, failure.message, '', failure);
+    const requeued = autoResume.readIntent(project);
+    assert.equal(requeued.ok, true, 'transient kill writes a checkpoint');
+    assert.equal(requeued.intent.nextPhase, 'implement', 'requeue checkpoint uses implement phase');
+    assert.equal(requeued.intent.currentTask, 'task checkpoint requeue', 'requeue checkpoint keeps the task');
+
+    rt.transientKillRetryCount = autoResume.TRANSIENT_KILL_RETRY_LIMIT;
+    const parkedEntry = makeEntry('task checkpoint parked');
+    engine.sprintRunFailed(project, rt, parkedEntry, failure.message, '', failure);
+    const parked = autoResume.readIntent(project);
+    assert.equal(parked.ok, true, 'parked failure writes a checkpoint');
+    assert.equal(parked.intent.nextPhase, 'implement', 'park checkpoint uses implement phase');
+    assert.equal(parked.intent.currentTask, 'task checkpoint parked', 'park checkpoint keeps the task');
+    assert.equal(parked.intent.status, 'error', 'park checkpoint records error status');
+  } finally {
+    if (previousAllow === undefined) delete process.env.LOOPARR_ALLOW_RESUME_INTENT;
+    else process.env.LOOPARR_ALLOW_RESUME_INTENT = previousAllow;
+  }
 });
 
 const rateRunner = {

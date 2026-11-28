@@ -2979,6 +2979,10 @@ function sprintRunFailed(project, rt, entry, message, tail, failure) {
   entry.exitCode = entry.exitCode == null ? 1 : entry.exitCode;
   entry.endedAt = Date.now();
   const redacted = autoResume.redactText(message, 500);
+  // The sprint queue resets the phase to seed. Keep failure checkpoints and
+  // healer context on the failed implement task instead of the seed phase.
+  rt.nextPhase = 'implement';
+  rt.currentTask = entry.taskText || rt.currentTask || '';
   const transientCurrent = Number.isInteger(rt.transientKillRetryCount) ? rt.transientKillRetryCount : 0;
   if (failure && failure.transient === true && isTransientKill(redacted)
     && transientCurrent < autoResume.TRANSIENT_KILL_RETRY_LIMIT) {
@@ -3030,6 +3034,7 @@ function sprintRunFailed(project, rt, entry, message, tail, failure) {
   appendLog(project.id, 'system', `✖ Branch ${entry.branch} and worktree kept for review.`);
   gitStateCache.delete(project.id);
   emitState();
+  writeCheckpointIntent(project, rt);
 }
 
 // A sprint child that dies on a provider limit (429, free usage limit, budget
