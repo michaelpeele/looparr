@@ -7,6 +7,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
+process.env.LOOPARR_LOG_DIR = path.join(REPO_ROOT, '.tmp-sprint-handoff-logs');
 const engine = require(`${REPO_ROOT}/src/engine`);
 const planLib = require(`${REPO_ROOT}/src/plan`);
 const sprintLib = require(`${REPO_ROOT}/src/sprint`);
@@ -268,6 +269,8 @@ function testEngineWiringAssertions() {
   assertOk(src.includes('sprintValidation.child.kill'), 'stop() kills the validation child');
   assertOk(src.includes('sprintTaskBranchesInOrder'), 'end-of-sprint merge helper exists');
   assertOk(step.includes('nextPhase = \'seed\''), 'sprint interception reseeds the phase machine');
+  assertOk(src.includes('reseedMissingHandoff(project, rt, phase)'), 'missing handoff reseed helper is wired');
+  assertOk(!src.includes('No .looparr/next_prompt.txt for sprint implement'), 'sprint missing handoff no longer throws');
   const finishStart = src.indexOf('function finishSprintRun(');
   assertOk(finishStart !== -1, 'finishSprintRun exists');
   const finish = src.slice(finishStart, src.indexOf('\nfunction ', finishStart + 1));
@@ -277,6 +280,31 @@ function testEngineWiringAssertions() {
   assertOk(src.includes('sprintPromptBlock'), 'sprint prompt block exists for prompt injection');
   assertOk(src.includes('sprintTestCommand') || src.includes('testCommand'), 'validation uses the configured sprint test command');
   assertOk(!/(^|[^-.])\b(git\s+push\b)/.test(src), 'engine never pushes to a remote');
+}
+
+function testMissingHandoffReseedsToSeed() {
+  const projectPath = fs.mkdtempSync(path.join(REPO_ROOT, '.tmp-sprint-handoff-'));
+  const project = { id: `proj-missing-handoff-${Date.now()}`, path: projectPath };
+  try {
+    const loopDir = path.join(projectPath, '.looparr');
+    fs.mkdirSync(loopDir, { recursive: true });
+    fs.writeFileSync(path.join(loopDir, 'next_prompt.txt'), 'stale implementation prompt');
+    fs.writeFileSync(path.join(loopDir, 'handoff_task.txt'), 'stale task');
+    const rt = engine.ensureRuntime(project);
+    engine.reseedMissingHandoff(project, rt, 'implement');
+    assertEqual(rt.nextPhase, 'seed', 'missing handoff returns phase machine to seed');
+    assertEqual(rt.status, 'idle', 'missing handoff returns runtime to idle');
+    assertEqual(rt.error, '', 'missing handoff clears the error');
+    assertOk(!fs.existsSync(path.join(loopDir, 'next_prompt.txt')), 'stale next prompt is removed');
+    assertOk(!fs.existsSync(path.join(loopDir, 'handoff_task.txt')), 'stale handoff task is removed');
+    assertOk(
+      rt.logs.some((entry) => entry.text === '↻ Reseed — missing .looparr/next_prompt.txt for implement step.'),
+      'reseed reason is logged'
+    );
+  } finally {
+    fs.rmSync(projectPath, { recursive: true, force: true });
+    fs.rmSync(process.env.LOOPARR_LOG_DIR, { recursive: true, force: true });
+  }
 }
 
 function git(repo, args) {
@@ -296,6 +324,7 @@ run('sprintsParallel false keeps one sprint', testSprintsParallelFalseKeepsOneSp
 run('dependency blocked skipped', testDependencyBlockedSkipped);
 run('started from disk after restart', testStartedFromDiskAfterRestart);
 run('merge branches includes checked tasks', testMergeBranchesIncludesCheckedTasks);
+run('missing handoff reseeds to seed', testMissingHandoffReseedsToSeed);
 run('engine wiring assertions', testEngineWiringAssertions);
 
 console.log(`test-sprint-scheduling: ${pass} groups passed`);
