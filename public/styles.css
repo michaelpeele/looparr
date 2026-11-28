@@ -706,9 +706,8 @@ button.merging:disabled { opacity: 1; cursor: progress; }
   overflow-wrap: anywhere;
 }
 
-.card-model { font-size: 11px; color: var(--muted); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.card-model { display: block; width: 100%; font-size: 11px; color: var(--muted); min-width: 0; white-space: normal; overflow-wrap: anywhere; overflow: visible; text-overflow: clip; }
 .card-model-row { display: flex; align-items: center; gap: 6px; min-width: 0; width: 100%; }
-.card-model-row .card-model { flex: 1 1 auto; min-width: 0; white-space: normal; overflow-wrap: anywhere; overflow: visible; text-overflow: clip; }
 .terminal-button { flex: 0 0 auto; width: 44px; height: 44px; min-width: 44px; min-height: 44px; padding: 0; }
 .terminal-icon {
   width: 18px;

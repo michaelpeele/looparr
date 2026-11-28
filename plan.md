@@ -315,7 +315,7 @@ Relevant files: `src/auth-failures.js` (new), `src/engine.js`, `src/failure.js`,
 - [x] Why does splitarr keep failing, with error. It says there is a work tree for review, do so merge and deploy
 - [x] TLS handshake continue retry — on narrow transient OpenCode transport failure, wait 10s and resume same session with literal `continue`; see [PLAN-tls-handshake-continue-retry.md](.project_documents/PLAN-tls-handshake-continue-retry.md)
 - [x] 07:29:32 kilo CLI was used but project card shows opencode
-- [ ] Move the text of current runner on project cards up out of the way of the terminal GitHub and docker buttons row
+- [x] Move the text of current runner on project cards up out of the way of the terminal GitHub and docker buttons row
 - [ ] Add a new button to the right of the GitHub and if exists docker button. It will be an arrow pointing up, and control releases. If it is in sync with current it is green and disabled. If it is behind It will be yellow and clickable. It will ask if I want to increment by 0.1 or 1.0 (reset minor for major release) or cancel. If no tasks are running it will do the push to GitHub and docker container action after. If tasks are running it will ask if I want to add the tasks to the plan. Those tasks one per GitHub and one per docker with release info will be added to the current list
 
 ## Provider retry window batch
