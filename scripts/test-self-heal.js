@@ -7,6 +7,7 @@ const path = require('node:path');
 const REPO_ROOT = path.resolve(__dirname, '..');
 const configStore = require(path.join(REPO_ROOT, 'src/config.js'));
 const autoResume = require(path.join(REPO_ROOT, 'src/auto-resume.js'));
+const engineModule = require(path.join(REPO_ROOT, 'src/engine.js'));
 
 function assertEqual(actual, expected, label) {
   assert.equal(actual, expected, `${label}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
@@ -54,6 +55,53 @@ function testSnapshot() {
   assertEqual(autoResume.sanitizeSnapshot({ healer: ['not', 'an', 'object'] }), undefined, 'array healer ignored');
 }
 
+function testHealerLogTail() {
+  const earlyLine = `EARLY_NOISE_MARKER {"type":"step_start","snapshot":"${'e'.repeat(4300)}"}`;
+  const lateLine = '{"type":"text","text":"LATE_FAILURE_MARKER token=late-secret https://late.example/path"}';
+  const prompt = engineModule.healerPrompt(
+    { id: 'proj' },
+    {
+      task: 'Plex OAuth 8',
+      error: 'implement step exited with code 1',
+      logTail: `${earlyLine}\n${lateLine}`
+    },
+    {
+      errorAt: '2026-11-28T05:55:40.862Z',
+      phase: 'implement',
+      repoRoot: '/repo',
+      worktree: '/worktree',
+      branch: 'looparr-selfheal-test'
+    }
+  );
+  const logLine = prompt.split('\n').find((line) => line.startsWith('Log tail: '));
+  assert.ok(logLine, 'healer prompt has a log tail');
+  assert.ok(logLine.length - 'Log tail: '.length <= 4000, 'healer log tail stays bounded');
+  assertIncludes(prompt, 'LATE_FAILURE_MARKER', 'healer prompt keeps newest failure event');
+  assertAbsent(prompt, 'EARLY_NOISE_MARKER', 'healer prompt drops early noise');
+  assertAbsent(prompt, 'late-secret', 'healer prompt redacts late token');
+  assertAbsent(prompt, 'https://late.example/path', 'healer prompt redacts late url');
+  assertIncludes(prompt, 'token: [redacted]', 'late token is marked redacted');
+  assertIncludes(prompt, '[url]', 'late url is marked redacted');
+}
+
+function testErrorSnapshotTail() {
+  const head = `HEAD_SNAPSHOT_MARKER ${'h'.repeat(4300)}`;
+  const tail = `${'t'.repeat(4300)} TAIL_SNAPSHOT_MARKER token=snap-secret https://snap.example/path`;
+  const snapshot = autoResume.sanitizeSnapshot({ stepOutput: head, stepOutputTail: tail });
+  assert.ok(snapshot && snapshot.stepOutput && snapshot.stepOutputTail, 'error snapshot keeps both output views');
+  assertIncludes(snapshot.stepOutput, 'HEAD_SNAPSHOT_MARKER', 'resume snapshot keeps early context');
+  assertIncludes(snapshot.stepOutputTail, 'TAIL_SNAPSHOT_MARKER', 'error snapshot keeps final context');
+  assert.ok(snapshot.stepOutput.length <= 4000, 'resume output stays bounded');
+  assert.ok(snapshot.stepOutputTail.length <= 4000, 'error output tail stays bounded');
+  assertAbsent(snapshot.stepOutputTail, 'snap-secret', 'error tail redacts token');
+  assertAbsent(snapshot.stepOutputTail, 'https://snap.example/path', 'error tail redacts url');
+
+  const errored = engineModule.snapshotRuntime(null, { stepOutput: tail, status: 'error' });
+  const active = engineModule.snapshotRuntime(null, { stepOutput: tail, status: 'running' });
+  assert.ok(errored && errored.stepOutputTail, 'errored runtime records an output tail');
+  assert.ok(active && !active.stepOutputTail, 'non-error runtime skips the output tail');
+}
+
 function testEngine() {
   const engine = read('src/engine.js');
   assertIncludes(engine, 'function selfHealingEnabled()', 'engine dev gate helper');
@@ -91,6 +139,8 @@ function testEngine() {
     assertIncludes(engine, event, `audit event ${event}`);
   }
   assertIncludes(engine, 'snapshot.healer', 'healer persisted in resume snapshot');
+  assertIncludes(engine, 'intent.snapshot?.stepOutputTail || intent.snapshot?.stepOutput',
+    'foreign healer reads errored output tail');
   assertIncludes(engine, "'merge', '--no-ff'", 'merge runs locally');
   assertIncludes(engine, 'mergeHealerBranch', 'healer merge entry point');
   assertIncludes(engine, "'merge-base', '--is-ancestor'", 'already-ancestor idempotent merge path');
@@ -176,6 +226,8 @@ function testDocsAndCompose() {
 
 testConfig();
 testSnapshot();
+testHealerLogTail();
+testErrorSnapshotTail();
 testEngine();
 testUi();
 testDocsAndCompose();

@@ -29,13 +29,16 @@ function logPath(project) {
   return path.join(looparrDir(project), LOG_NAME);
 }
 
-function redactText(value, maxChars) {
+function redactText(value, maxChars, options = {}) {
   let text = String(value ?? '').replace(/[\r\n]+/g, ' ');
   text = text.replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [redacted]');
   text = text.replace(/Authorization\s*:\s*[^\s,;]+/gi, 'Authorization: [redacted]');
   text = text.replace(/https?:\/\/[^\s'"<>]+/gi, '[url]');
   text = text.replace(/\b(token|secret|password|api[-_]?key)\s*[:=]\s*[^\s,;]+/gi, '$1: [redacted]');
-  return text.trim().slice(0, maxChars);
+  text = text.trim();
+  // Error tails need the newest events; resume snapshots keep the head.
+  if (options.keepTail === true && text.length > maxChars) return text.slice(-maxChars);
+  return text.slice(0, maxChars);
 }
 
 function auditEntry(project, event, fields = {}) {
@@ -128,6 +131,11 @@ function sanitizeSnapshot(input) {
   }
   if (typeof input.stepOutput === 'string' && input.stepOutput) {
     out.stepOutput = redactText(input.stepOutput, SNAPSHOT_MAX_STEP_OUTPUT);
+  }
+  // Errored checkpoints carry a separate tail so a foreign healer sees the
+  // final failure instead of an early progress event truncated by the head cap.
+  if (typeof input.stepOutputTail === 'string' && input.stepOutputTail) {
+    out.stepOutputTail = redactText(input.stepOutputTail, SNAPSHOT_MAX_STEP_OUTPUT, { keepTail: true });
   }
   if (Number.isInteger(input.modelIndex) && input.modelIndex >= 0) out.modelIndex = input.modelIndex;
   // Bounded retry counter: only finite integers in [0, RESUME_RETRY_LIMIT]
