@@ -327,6 +327,27 @@ function testWorktreeFailureDetailNamesBranch() {
   assertOk(withGit.includes('fatal: real git error'), 'real git stderr is preserved');
 }
 
+function testAddTaskWorktreeClearsDeadRegistration() {
+  const repo = makeTempRepo();
+  try {
+    const worktree = sprint.taskWorktreePath(repo, sprint.runIdFor('proj1', 'backend'), 7);
+    const oldBranch = 'looparr/task/backend/stale-old';
+    const newBranch = 'looparr/task/backend/stale-new';
+    const first = sprint.addTaskWorktree(repo, worktree, oldBranch, 'main');
+    assertOk(first.ok, `old worktree created: ${first.stderr}${first.stdout}`);
+    fs.rmSync(path.join(worktree, '.git'), { force: true });
+    const added = sprint.addTaskWorktree(repo, worktree, newBranch, 'main');
+    assertOk(added.ok, `dead registration cleared: ${added.stderr}${added.stdout}`);
+    assertEqual(added.branch, newBranch, 'new branch reported');
+    assertEqual(sprint.currentBranch(worktree), newBranch, 'worktree on new branch');
+    const entry = sprint.worktreeEntryFor(repo, worktree);
+    assertOk(entry && entry.branch === newBranch, 'registration points at new branch');
+    assertOk(sprint.branchExists(repo, oldBranch), 'old branch kept for review');
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+}
+
 function testAddTaskWorktreeReportsRealGitFailure() {
   const repo = makeTempRepo();
   try {
@@ -353,6 +374,7 @@ run('worktree add reuses registered worktree', testAddTaskWorktreeReusesRegister
 run('worktree add replaces different branch', testAddTaskWorktreeReplacesDifferentBranch);
 run('worktree failure detail names branch', testWorktreeFailureDetailNamesBranch);
 run('worktree add reports real git failure', testAddTaskWorktreeReportsRealGitFailure);
+run('worktree add clears dead registration', testAddTaskWorktreeClearsDeadRegistration);
 run('mergeTaskBranches ordering', testMergeTaskBranchesInOrder);
 run('merge stops at conflict', testMergeStopsAtConflict);
 run('looparr-only merge guard', testLooparrOnlyMergeGuard);
