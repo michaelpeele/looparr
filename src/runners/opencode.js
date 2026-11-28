@@ -168,7 +168,7 @@ function buildPaseoMetadata({ model = '', sessionId = '' } = {}) {
   };
 }
 
-function buildCommand({ prompt, cwd, url = SERVER_URL, files = [], model = '', runKey, projectId, phase, task, sessionId = '' }) {
+function buildCommand({ prompt, cwd, url = SERVER_URL, files = [], model = '', runKey, projectId, phase, task, sessionId = '', host = '' }) {
   if (model) validateModelId(model, 'Model');
   const normalizedSessionId = normalizeOpenCodeSessionId(sessionId);
   if (sessionId && !normalizedSessionId) {
@@ -181,6 +181,7 @@ function buildCommand({ prompt, cwd, url = SERVER_URL, files = [], model = '', r
     }
     const payload = { runner: 'opencode', prompt, cwd, files, url, model, runKey, projectId, phase, task };
     if (normalizedSessionId) payload.sessionId = normalizedSessionId;
+    if (host) payload.host = host;
     return {
       command: process.execPath,
       args: [BRIDGE_CLIENT],

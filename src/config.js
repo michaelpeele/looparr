@@ -325,6 +325,7 @@ const DEFAULT_SETTINGS = {
   mode: 'parallel',
   globalRunner: 'opencode',
   runnerRotation: false,
+  host: '',
   model: DEFAULT_MODEL_IDS,
   seedModel: DEFAULT_MODEL_IDS,
   analyzeModel: DEFAULT_MODEL_IDS,
@@ -406,6 +407,31 @@ function normalizedLiftScope(value, fallback) {
 
 function normalizedRotation(value) {
   return typeof value === 'boolean' ? value : null;
+}
+
+// Execution host names are validated against .looparr/hosts.json by the server;
+// config keeps only a shape-valid name so a stale entry falls back to the
+// default host instead of failing a run.
+const HOST_NAME_PATTERN = /^[a-z0-9][a-z0-9._-]{0,62}$/;
+
+function normalizedHostName(value) {
+  if (typeof value !== 'string') return '';
+  const name = value.trim().toLowerCase();
+  return HOST_NAME_PATTERN.test(name) ? name : '';
+}
+
+// Ordered comma list, mirroring runner fields: every name must be safe, and a
+// single safe name keeps the old single-host config working unchanged.
+function normalizedHostList(value) {
+  const text = Array.isArray(value) ? value.join(',') : value;
+  if (typeof text !== 'string') return '';
+  const names = [];
+  for (const entry of text.split(',')) {
+    const name = normalizedHostName(entry);
+    if (!name || names.includes(name)) continue;
+    names.push(name);
+  }
+  return names.join(',');
 }
 
 function normalizedModel(value, fallback, label = 'Model') {
@@ -509,6 +535,7 @@ function normalizeProject(project) {
     sprintDeployMain: project.sprintDeployMain === true,
     runner: normalizedRunner(project.runner, ''),
     runnerRotation: normalizedRotation(project.runnerRotation),
+    host: normalizedHostList(project.host),
     model: normalizedFreeModel(project.model, '', MODEL_FIELD_LABELS.model),
     seedModel: normalizedFreeModel(project.seedModel, '', MODEL_FIELD_LABELS.seedModel),
     analyzeModel: normalizedFreeModel(project.analyzeModel, '', MODEL_FIELD_LABELS.analyzeModel),
@@ -557,6 +584,7 @@ function normalizeSettings(settings) {
   normalized.showCardAccessRoute = normalized.showCardAccessRoute === true;
   normalized.runnerRotation = normalized.runnerRotation === true;
   normalized.globalRunner = normalizedRunner(normalized.globalRunner, DEFAULT_SETTINGS.globalRunner);
+  normalized.host = normalizedHostList(normalized.host);
   for (const field of MODEL_ROTATION_FIELDS) {
     normalized[field] = normalized[field] === true;
   }
@@ -679,6 +707,8 @@ module.exports = {
   loadConfig,
   saveConfig,
   normalizedModel,
+  normalizedHostName,
+  normalizedHostList,
   normalizedDockerRepoUrl,
   normalizeProject,
   normalizeSettings,

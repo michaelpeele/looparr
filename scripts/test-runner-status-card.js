@@ -30,6 +30,7 @@ assert.ok(APP.includes('function renderRunnerStatus(state)'), 'app.js renders th
 assert.ok(APP.includes('<h3 class="runner-status-title">Active</h3>'), 'Active section label');
 assert.ok(APP.includes('<h3 class="runner-status-title">Rate limited</h3>'), 'Rate limited section label');
 assert.ok(APP.includes('state.rotation && state.rotation.cooling'), 'model state comes from rotation cooldowns');
+assert.ok(APP.includes('state.rotation.hosts'), 'the card reads per-host cooldowns');
 assert.ok(APP.includes('rate limited`'), 'a fully limited runner is labelled rate limited');
 assert.ok(APP.includes('if (app.state) renderRunnerStatus(app.state);'), 'the 1s tick refreshes the sections');
 assert.ok(APP.includes("dom.hostRunnerStatus.dataset.markup === html"), 'unchanged markup skips the DOM write');
@@ -45,10 +46,12 @@ const rotationStore = require(path.join(REPO_ROOT, 'src', 'rotation-store.js'));
 rotationStore.reset();
 rotationStore.markCooling('model-cooling', Date.now() + 60_000);
 rotationStore.markCooling('model-expired', Date.now() - 60_000);
+rotationStore.markCooling('model-hosted', Date.now() + 60_000, 'smolpp-ai');
 const snapshot = rotationStore.snapshot();
 assert.ok(snapshot.cooling['model-cooling'] > Date.now(), 'future cooldown exposed');
 assert.equal(snapshot.cooling['model-expired'], undefined, 'expired cooldown pruned from the snapshot');
-assert.deepEqual(Object.keys(snapshot.cooling), ['model-cooling'], 'snapshot carries only active cooldowns');
+assert.ok(snapshot.hosts['smolpp-ai']['model-hosted'] > Date.now(), 'host-scoped cooldown exposed per host');
+assert.equal(snapshot.cooling['model-hosted'], undefined, 'host-scoped cooldowns stay out of the global map');
 
 fs.rmSync(TMP_ROOT, { recursive: true, force: true });
 console.log('runner status card: sections, runner-level limit, and cooldown snapshot verified.');

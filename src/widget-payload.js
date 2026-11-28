@@ -31,9 +31,10 @@ function statusStyle(project) {
 }
 
 // "opencode · omniroute/auto/coding". Active steps win; idle cards fall back to
-// the configured runner list and effective model, matching the dashboard card.
+// the persisted last runner, then the configured runner list and effective
+// model, matching the dashboard card.
 function runnerModelText(project) {
-  const runners = String(project.activeRunner || project.runner || project.effectiveRunners || '')
+  const runners = String(project.activeRunner || project.lastRunner || project.runner || project.effectiveRunners || '')
     .split(',')
     .map((value) => value.trim())
     .filter(Boolean);

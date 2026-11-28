@@ -39,7 +39,7 @@ function buildPaseoMetadata({ model = '' } = {}) {
   };
 }
 
-function buildCommand({ prompt, cwd, files = [], model = '', runKey, projectId, phase, task }) {
+function buildCommand({ prompt, cwd, files = [], model = '', runKey, projectId, phase, task, host = '' }) {
   const resolvedModel = resolveKiloModel(model);
   const args = buildKiloArgs({ prompt, files, model: resolvedModel });
   const paseo = buildPaseoMetadata({ model });
@@ -65,7 +65,8 @@ function buildCommand({ prompt, cwd, files = [], model = '', runKey, projectId, 
             runKey,
             projectId,
             phase,
-            task
+            task,
+            ...(host ? { host } : {})
           })
         },
         shell: false

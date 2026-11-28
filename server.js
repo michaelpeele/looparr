@@ -13,6 +13,7 @@ const iconLib = require('./src/icon');
 const iconPngLib = require('./src/icon-png');
 const widgetPayload = require('./src/widget-payload');
 const { getRunner, listRunners } = require('./src/runners');
+const hostsLib = require('./src/hosts');
 const { parseModelList } = require('./src/model-list');
 
 const app = express();
@@ -260,6 +261,25 @@ function parseRunner(value, fallback) {
   return { ok: true, value: ids.join(',') };
 }
 
+// An empty host means "inherit/global default"; otherwise the value is an
+// ordered comma list and every name must exist in .looparr/hosts.json so a typo
+// cannot silently run on the wrong machine.
+function parseHost(value, fallback) {
+  if (value === undefined) return { ok: true, value: undefined };
+  if (value === null) return { ok: true, value: fallback };
+  const text = Array.isArray(value) ? value.join(',') : value;
+  if (typeof text !== 'string') return { ok: false, error: 'Host must be a string' };
+  const config = hostsLib.readHosts();
+  const names = [];
+  for (const entry of text.split(',')) {
+    const name = entry.trim().toLowerCase();
+    if (!name) continue;
+    if (!config.hosts[name]) return { ok: false, error: `Unknown host: ${entry.trim()}` };
+    if (!names.includes(name)) names.push(name);
+  }
+  return { ok: true, value: names.join(',') };
+}
+
 const MODEL_PHASE_FIELDS = [
   { field: 'seedModel', label: 'Seed model' },
   { field: 'analyzeModel', label: 'Analyze model' },
@@ -427,6 +447,9 @@ app.post('/api/projects', (req, res) => {
   if (!runnerParsed.ok) return fail(res, 400, runnerParsed.error);
   const selected = runnerParsed.value;
 
+  const hostParsed = parseHost(body.host, '');
+  if (!hostParsed.ok) return fail(res, 400, hostParsed.error);
+
   const model = parseModel(body.model, '', 'Model');
   if (!model.ok) return fail(res, 400, model.error);
   const modelFields = { model: model.value };
@@ -457,6 +480,7 @@ app.post('/api/projects', (req, res) => {
       name,
       path: projectPath,
       runner: selected,
+      host: hostParsed.value || '',
       ...modelFields,
       blockThreshold: threshold.value,
       cooloffSeconds: cooloff.value,
@@ -570,6 +594,11 @@ app.patch('/api/projects/:id', (req, res) => {
     if (!runner.ok) return fail(res, 400, runner.error);
     patch.runner = runner.value;
   }
+  if (body.host !== undefined) {
+    const host = parseHost(body.host, '');
+    if (!host.ok) return fail(res, 400, host.error);
+    patch.host = host.value;
+  }
   if (body.autoResumeOnStart !== undefined) {
     if (typeof body.autoResumeOnStart !== 'boolean') {
       return fail(res, 400, 'autoResumeOnStart must be a boolean');
@@ -642,6 +671,11 @@ app.patch('/api/settings', (req, res) => {
     const globalRunner = parseRunner(body.globalRunner, current.globalRunner);
     if (!globalRunner.ok) return fail(res, 400, globalRunner.error);
     patch.globalRunner = globalRunner.value;
+  }
+  if (body.host !== undefined) {
+    const host = parseHost(body.host, current.host);
+    if (!host.ok) return fail(res, 400, host.error);
+    patch.host = host.value;
   }
   const model = parseModel(body.model, '', 'Model');
   if (!model.ok) return fail(res, 400, model.error);
@@ -987,6 +1021,34 @@ app.get('/api/projects/:id/icon.png', async (req, res) => {
 
 app.get('/api/runners', (req, res) => {
   res.json({ runners: listRunners() });
+});
+
+// Hosts come from .looparr/hosts.json; only the host executor can reach them,
+// so it reports health and this route merges it for the UI.
+app.get('/api/hosts', async (req, res) => {
+  const config = hostsLib.readHosts();
+  const relay = await authExecutorFetch(`/hosts${req.query && req.query.refresh ? '?refresh=1' : ''}`);
+  const health = new Map();
+  if (relay.ok && relay.body && Array.isArray(relay.body.hosts)) {
+    for (const host of relay.body.hosts) health.set(host.name, host.health);
+  }
+  const hosts = config.list.map((host) => ({
+    name: host.name,
+    label: host.label,
+    transport: host.transport,
+    address: host.address,
+    projectsRoot: host.projectsRoot,
+    requireMount: host.requireMount,
+    runners: host.runners.slice(),
+    health: health.get(host.name) || {
+      ok: null,
+      checkedAt: '',
+      detail: relay.ok ? 'health unavailable' : relay.error,
+      runners: {}
+    }
+  }));
+  res.set('Cache-Control', 'no-store');
+  res.json({ ok: true, defaultHost: config.defaultHost, path: config.path, error: config.error, hosts });
 });
 
 // Client sign-in proxies (plan 03). The browser never sees

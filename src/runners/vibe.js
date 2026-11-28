@@ -36,7 +36,7 @@ function buildPaseoMetadata({ model = '' } = {}) {
   };
 }
 
-function buildCommand({ prompt, cwd, files = [], model = '', runKey, projectId, phase, task }) {
+function buildCommand({ prompt, cwd, files = [], model = '', runKey, projectId, phase, task, host = '' }) {
   const args = buildVibeArgs({ prompt, files, model });
   const paseo = buildPaseoMetadata({ model });
   if (EXECUTOR_URL) {
@@ -61,7 +61,8 @@ function buildCommand({ prompt, cwd, files = [], model = '', runKey, projectId, 
             runKey,
             projectId,
             phase,
-            task
+            task,
+            ...(host ? { host } : {})
           })
         },
         shell: false

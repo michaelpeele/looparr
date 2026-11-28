@@ -140,12 +140,18 @@
           <div class="empty-state" id="empty-state" hidden>No projects yet. Add a host directory, then create plan.md in the drawer.</div>
         </section>
 
-        <section class="host-strip" aria-label="Configured runner">
+        <section class="host-strip" aria-label="Configured runner and execution host">
           <div class="host-item">
             <span class="host-label">Configured runner</span>
             <strong id="host-runner">—</strong>
             <span class="host-note" id="host-runner-detail">Loading runner…</span>
             <div class="runner-status" id="host-runner-status" aria-live="polite"></div>
+          </div>
+          <div class="host-item">
+            <span class="host-label">Execution host</span>
+            <strong id="host-active">—</strong>
+            <span class="host-note" id="host-active-detail">Loading host…</span>
+            <div class="host-health" id="host-health" aria-live="polite"></div>
           </div>
         </section>
         </div>
@@ -174,6 +180,11 @@
                 <select id="global-runner" multiple size="3"></select>
                 <button type="button" class="icon-button model-rotate-button" data-rotate-for="global-runner" aria-pressed="false" aria-label="Runner Rotation" title="Runner Rotation"><svg class="model-rotate-icon" aria-hidden="true" focusable="false"><use href="#icon-model-rotation"></use></svg></button>
               </div>
+            </label>
+            <label class="field">
+              <span>Execution hosts <small>one or more, cycles per step</small></span>
+              <select id="host" multiple size="3"></select>
+              <small class="field-hint">Hosts come from .looparr/hosts.json. Pick one or more, in order: steps cycle through them and through the selected runners. A remote host runs the same runner binaries against the projects tree mounted at the same path.</small>
             </label>
             <label class="auto-resume-row">
               <input type="checkbox" id="paseo-transport" />
@@ -354,6 +365,10 @@
                 <select id="project-runner" multiple size="3"></select>
                 <button type="button" class="icon-button model-rotate-button" data-rotate-for="project-runner" aria-pressed="false" aria-label="Runner Rotation" title="Runner Rotation"><svg class="model-rotate-icon" aria-hidden="true" focusable="false"><use href="#icon-model-rotation"></use></svg></button>
               </div>
+            </label>
+            <label class="field">
+              <span>Execution hosts <small>optional, cycles per step</small></span>
+              <select id="project-host" multiple size="3"><option value="">Inherit global hosts</option></select>
             </label>
             <label class="field">
               <span>Default model <small>optional fallback</small></span>
@@ -552,6 +567,9 @@
             <div class="model-field-row">
               <select id="drawer-runner" aria-label="Project runners" multiple size="3"></select>
               <button type="button" class="icon-button model-rotate-button" data-rotate-for="drawer-runner" aria-pressed="false" aria-label="Runner Rotation" title="Runner Rotation"><svg class="model-rotate-icon" aria-hidden="true" focusable="false"><use href="#icon-model-rotation"></use></svg></button>
+            </div>
+            <div class="model-field-row">
+              <select id="drawer-host" aria-label="Project execution hosts" multiple size="3"><option value="">Inherit global hosts</option></select>
             </div>
             <div class="model-field-row">
               <select id="drawer-model-input" aria-label="Project default model override" multiple size="4"><option value="">Inherit global</option></select>

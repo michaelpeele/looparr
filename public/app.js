@@ -45,6 +45,12 @@
     hostRunner: $('host-runner'),
     hostRunnerDetail: $('host-runner-detail'),
     hostRunnerStatus: $('host-runner-status'),
+    hostActive: $('host-active'),
+    hostActiveDetail: $('host-active-detail'),
+    hostHealth: $('host-health'),
+    host: $('host'),
+    projectHost: $('project-host'),
+    drawerHost: $('drawer-host'),
     settingsBadge: $('settings-badge'),
     settingsGear: document.querySelector('button.side-link[data-view="settings"]'),
     addForm: $('add-form'),
@@ -324,6 +330,9 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
     planGuideTouched: false,
     nameTouched: false,
     runnerTouched: false,
+    hosts: [],
+    hostsAt: 0,
+    hostDefault: 'local',
     envSettings: [],
     envDirty: new Set(),
     envInputs: new Map(),
@@ -1331,6 +1340,27 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
     return ids.map((id) => (app.state?.runners || []).find((entry) => entry.id === id)?.label || id).join(' + ');
   }
 
+  // The runner that actually executed the most recent step: the live active
+  // runner first, then the persisted last runner, and only the configured
+  // runner/global list when no step has ever run.
+  function cardRunner(project) {
+    return project.activeRunner || project.lastRunner || project.runner || app.state?.settings?.globalRunner || '';
+  }
+
+  // One display path for the home card and the drawer card: host prefix, the
+  // runner that actually ran, and its model. Both cards render this exact text.
+  function cardModelText(project) {
+    const modelName = project.activeModel || project.effectiveModel || '';
+    const projectHosts = project.effectiveHosts?.length
+      ? project.effectiveHosts
+      : (project.effectiveHost ? [project.effectiveHost] : []);
+    const activeHost = project.activeHost || project.effectiveHost || '';
+    const hostPrefix = projectHosts.length > 1
+      ? `${hostLabelFor(activeHost || projectHosts[0])} ${Math.max(0, projectHosts.indexOf(activeHost)) + 1}/${projectHosts.length} · `
+      : (activeHost && activeHost !== 'local' ? `${hostLabelFor(activeHost)} · ` : '');
+    return `${hostPrefix}${runnerLabel(cardRunner(project))}${modelName ? ` · ${modelName}` : ' · default'}`;
+  }
+
   // A picker can cover several runners at once. Union their catalogues in the
   // selected order so Vibe's two ids appear alongside OpenCode and Kilo ids when
   // all three runners are selected, instead of only the first runner's models.
@@ -1539,6 +1569,25 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
     return ids;
   }
 
+  // Which hosts run this runner: the global host list covers the global
+  // runner list, and each project points at its own effective host cycle.
+  // Cooldowns are per host, so the card lists each host separately.
+  function hostsForRunner(state, runnerId) {
+    const found = new Set();
+    const globalRunners = modelList(state.settings?.globalRunner);
+    const globalHosts = modelList(state.settings?.host);
+    if (globalRunners.includes(runnerId)) {
+      for (const host of (globalHosts.length ? globalHosts : [app.hostDefault || 'local'])) found.add(host);
+    }
+    for (const project of state.projects || []) {
+      if (!modelList(project.effectiveRunners || project.runner || state.settings?.globalRunner).includes(runnerId)) continue;
+      const hosts = project.effectiveHosts?.length ? project.effectiveHosts : [project.effectiveHost || 'local'];
+      for (const host of hosts) found.add(host);
+    }
+    if (!found.size) found.add('local');
+    return [...found];
+  }
+
   function runnerStatusEntries(state) {
     const runners = state.runners || [];
     const runnerIds = modelList(state.settings?.globalRunner);
@@ -1548,6 +1597,7 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
       return {
         id,
         label: runner?.label || id,
+        hosts: hostsForRunner(state, id),
         catalogue: new Set(runner?.models || []),
         models: []
       };
@@ -1571,30 +1621,39 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
   function renderRunnerStatus(state) {
     if (!dom.hostRunnerStatus) return;
     const cooling = (state.rotation && state.rotation.cooling) || {};
+    const coolingByHost = (state.rotation && state.rotation.hosts) || {};
     const now = Date.now();
-    const waitFor = (id) => {
-      const until = Number(cooling[id]) || 0;
+    // A legacy unscoped cooldown applies to every host; a scoped one only to
+    // the machine that earned it.
+    const waitFor = (id, host) => {
+      const until = Math.max(
+        Number((coolingByHost[host] || {})[id]) || 0,
+        Number(cooling[id]) || 0
+      );
       return until > now ? Math.ceil((until - now) / 1000) : 0;
     };
     const active = [];
     const limited = [];
     for (const entry of runnerStatusEntries(state)) {
-      if (!entry.models.length) {
-        active.push({ label: `${entry.label} · default`, wait: 0 });
-        continue;
-      }
-      const waits = entry.models.map((id) => ({ id, wait: waitFor(id) }));
-      if (waits.every((item) => item.wait > 0)) {
-        limited.push({
-          label: `${entry.label} · rate limited`,
-          wait: Math.min(...waits.map((item) => item.wait)),
-          runner: true
-        });
-        continue;
-      }
-      for (const item of waits) {
-        const label = `${entry.label} · ${item.id}`;
-        (item.wait > 0 ? limited : active).push({ label, wait: item.wait });
+      for (const host of entry.hosts) {
+        const hostPrefix = `${hostLabelFor(host)} · `;
+        if (!entry.models.length) {
+          active.push({ label: `${hostPrefix}${entry.label} · default`, wait: 0 });
+          continue;
+        }
+        const waits = entry.models.map((id) => ({ id, wait: waitFor(id, host) }));
+        if (waits.every((item) => item.wait > 0)) {
+          limited.push({
+            label: `${hostPrefix}${entry.label} · rate limited`,
+            wait: Math.min(...waits.map((item) => item.wait)),
+            runner: true
+          });
+          continue;
+        }
+        for (const item of waits) {
+          const label = `${hostPrefix}${entry.label} · ${item.id}`;
+          (item.wait > 0 ? limited : active).push({ label, wait: item.wait });
+        }
       }
     }
     const rows = (items, extraClass = '') => (items.length
@@ -1625,20 +1684,128 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
     return ids.length ? ids.join(', ') : emptyLabel;
   }
 
+  function hostByName(name) {
+    return (app.hosts || []).find((host) => host.name === name) || null;
+  }
+
+  function isRemoteHost(name) {
+    const host = hostByName(name);
+    return Boolean(host && host.transport !== 'local');
+  }
+
+  function hostLabelFor(name) {
+    const host = hostByName(name);
+    return host ? (host.label || host.name) : (name || 'local');
+  }
+
+  // Host selects are multi-select comma lists, matching the runner fields.
+  function readHostSelect(select) {
+    if (!select) return '';
+    const names = Array.from(select.selectedOptions || [])
+      .map((option) => option.value)
+      .filter(Boolean);
+    return [...new Set(names)].join(',');
+  }
+
+  function fillHostSelect(select, value, inheritLabel) {
+    if (!select) return;
+    const hosts = app.hosts || [];
+    const options = hosts
+      .map((host) => `<option value="${esc(host.name)}">${esc(host.label || host.name)}${host.health && host.health.ok === false ? ' (unreachable)' : ''}</option>`)
+      .join('');
+    const markup = `${inheritLabel !== undefined ? `<option value="">${esc(inheritLabel)}</option>` : ''}${options}`;
+    if (select.dataset.markup !== markup) {
+      select.dataset.markup = markup;
+      select.innerHTML = markup;
+    }
+    const wanted = new Set(modelList(value || ''));
+    for (const option of select.options) {
+      option.selected = option.value ? wanted.has(option.value) : !wanted.size;
+    }
+  }
+
+  function renderHostStrip() {
+    if (!dom.hostActive) return;
+    const settings = (app.state && app.state.settings) || {};
+    const hosts = app.hosts || [];
+    const configured = modelList(settings.host).filter((name) => hosts.some((host) => host.name === name));
+    const chosenNames = configured.length ? configured : [app.hostDefault || 'local'];
+    dom.hostActive.textContent = chosenNames.map(hostLabelFor).join(' + ');
+    const healthText = chosenNames.map((name) => {
+      const health = (hostByName(name) || {}).health;
+      const status = !health
+        ? 'unknown'
+        : health.ok === true ? (health.detail || 'ok') : (health.detail || 'unreachable');
+      return `${hostLabelFor(name)}: ${status}`;
+    }).join(' · ');
+    const projects = (app.state && app.state.projects) || [];
+    const counts = new Map();
+    for (const project of projects) {
+      const names = project.effectiveHosts?.length ? project.effectiveHosts : [project.effectiveHost || chosenNames[0]];
+      for (const name of names) counts.set(name, (counts.get(name) || 0) + 1);
+    }
+    const load = [...counts.entries()]
+      .map(([name, count]) => `${hostLabelFor(name)} ${count}`)
+      .join(', ');
+    const cycle = chosenNames.length > 1 ? `${chosenNames.length} hosts, cycling per step · ` : '';
+    const detail = `${cycle}${healthText}${load ? ` · ${load}` : ''}`;
+    if (dom.hostActiveDetail) {
+      dom.hostActiveDetail.textContent = detail;
+      dom.hostActiveDetail.title = detail;
+    }
+    if (dom.hostHealth) {
+      const html = hosts.map((host) => {
+        const status = host.health && host.health.ok === true
+          ? 'ok'
+          : host.health && host.health.ok === false ? 'down' : 'unknown';
+        return `<span class="runner-model host-${status}">${esc(host.label || host.name)} · ${esc(status)}</span>`;
+      }).join('') || '<span class="runner-status-empty">No hosts configured</span>';
+      if (dom.hostHealth.dataset.markup !== html) {
+        dom.hostHealth.dataset.markup = html;
+        dom.hostHealth.innerHTML = html;
+      }
+    }
+  }
+
+  async function refreshHosts(force = false) {
+    if (!force && Date.now() - app.hostsAt < 20000) return;
+    app.hostsAt = Date.now();
+    try {
+      const payload = await api('/api/hosts');
+      app.hosts = Array.isArray(payload.hosts) ? payload.hosts : [];
+      app.hostDefault = payload.defaultHost || 'local';
+      fillHostSelect(dom.host, app.state?.settings?.host || app.hostDefault || 'local');
+      fillHostSelect(dom.projectHost, readHostSelect(dom.projectHost), 'Inherit global hosts');
+      fillHostSelect(dom.drawerHost, readHostSelect(dom.drawerHost), 'Inherit global hosts');
+      renderHostStrip();
+      renderRunnerStatus(app.state || {});
+      // Host labels arrive after the first state render; refresh the cards so a
+      // card never keeps a raw host name where the label belongs.
+      if (app.state) renderCards(app.state.projects || []);
+    } catch { /* hosts are optional: the page keeps working without them */ }
+  }
+
   function updateHostSummary(state) {
     const settings = state.settings || {};
     const runners = state.runners || [];
     const selected = modelList(settings.globalRunner)
       .map((id) => runners.find((item) => item.id === id))
       .filter(Boolean);
-    dom.hostRunner.textContent = selected.length
-      ? selected.map((item) => item.label || item.id).join(' + ')
-      : (settings.globalRunner || 'Unknown');
-    dom.hostRunnerDetail.textContent = selected
-      .map((item) => item.description)
-      .filter(Boolean)
-      .join(' · ') || 'Server-side executor';
+    // A stale page (old index.html, new app.js) may not have the host strip.
+    // Missing markup must never stop the project cards from rendering.
+    if (dom.hostRunner) {
+      dom.hostRunner.textContent = selected.length
+        ? selected.map((item) => item.label || item.id).join(' + ')
+        : (settings.globalRunner || 'Unknown');
+    }
+    if (dom.hostRunnerDetail) {
+      dom.hostRunnerDetail.textContent = selected
+        .map((item) => item.description)
+        .filter(Boolean)
+        .join(' · ') || 'Server-side executor';
+    }
     renderRunnerStatus(state);
+    renderHostStrip();
     const projects = state.projects || [];
     const setupCount = projects.filter(isPlanSetup).length;
     if (dom.settingsBadge) {
@@ -1928,8 +2095,7 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
 
     const modelLine = card.querySelector('.card-model');
     if (modelLine) {
-      const modelName = project.activeModel || project.effectiveModel || '';
-      modelLine.textContent = `${runnerLabel(project.activeRunner || project.runner)}${modelName ? ` · ${modelName}` : ' · default'}`;
+      modelLine.textContent = cardModelText(project);
       modelLine.title = modelLine.textContent;
     }
 
@@ -2393,8 +2559,11 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
     const override = project.model || '';
     const effective = effectiveModelListsFor(project);
     const defaultModel = displayModelList(effective.model || override || settings.model, 'OpenCode default');
-    dom.drawerCardModel.textContent = defaultModel;
-    dom.drawerCardModel.title = defaultModel;
+    // The drawer card mirrors the home card: the runner that actually ran and
+    // its model, not just the configured default model.
+    const cardText = cardModelText(project);
+    dom.drawerCardModel.textContent = cardText || defaultModel;
+    dom.drawerCardModel.title = dom.drawerCardModel.textContent;
     const rows = [
       ['Default model', defaultModel],
       ['Seed model', displayModelList(effective.seed || settings.seedModel || settings.model, 'OpenCode default')],
@@ -2411,6 +2580,7 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
       </div>`).join('');
     const drawerRunner = project.runner || app.state?.settings?.globalRunner || '';
     fillRunnerSelect(dom.drawerRunner, app.state?.runners || [], drawerRunner);
+    fillHostSelect(dom.drawerHost, project.host || '', 'Inherit global hosts');
     const drawerModelRunner = drawerRunner;
     fillModelSelect(dom.drawerModelInput, project.model, 'Inherit global', drawerModelRunner);
     fillModelSelect(dom.drawerSeedModel, project.seedModel, 'Inherit default model', drawerModelRunner);
@@ -3396,6 +3566,7 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
         method: 'PATCH',
         body: JSON.stringify({
           runner: readRunnerSelect(dom.drawerRunner),
+          host: readHostSelect(dom.drawerHost),
           model: readModelSelect(dom.drawerModelInput),
           seedModel: readModelSelect(dom.drawerSeedModel),
           analyzeModel: readModelSelect(dom.drawerAnalyzeModel),
@@ -3614,9 +3785,13 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
     if (!state) return;
     app.state = state;
     fillPathSuggestions(state.projects || []);
+    // Cards first: the settings and host-strip updates below must never be able
+    // to leave the project grid empty when one of them hits stale markup.
+    renderCards(state.projects || []);
     updateHostSummary(state);
 
     const settings = state.settings || {};
+    fillHostSelect(dom.host, settings.host || app.hostDefault || 'local');
     setIfIdle(dom.maxConcurrent, settings.maxConcurrent);
     setIfIdle(dom.mode, settings.mode);
     fillModelSelect(dom.model, settings.model, 'Runner default', settings.globalRunner);
@@ -3674,7 +3849,6 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
       [dom.projectModel, dom.projectSeedModel, dom.projectAnalyzeModel, dom.projectImplementModel, dom.projectPlanModel],
       readRunnerSelect(dom.projectRunner) || settings.globalRunner || ''
     );
-    renderCards(state.projects || []);
     renderAuthCard();
     refreshAuthClients();
 
@@ -3709,6 +3883,7 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
           maxConcurrent: Number(dom.maxConcurrent.value),
           mode: dom.mode.value,
           globalRunner: readRunnerSelect(dom.globalRunner),
+          host: readHostSelect(dom.host),
           model: readModelSelect(dom.model),
           seedModel: readModelSelect(dom.seedModel),
           analyzeModel: readModelSelect(dom.analyzeModel),
@@ -3902,6 +4077,7 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
           path,
           name: dom.projectName.value.trim(),
           runner: readRunnerSelect(dom.projectRunner),
+          host: readHostSelect(dom.projectHost),
           model: readModelSelect(dom.projectModel),
           seedModel: readModelSelect(dom.projectSeedModel),
           analyzeModel: readModelSelect(dom.projectAnalyzeModel),
@@ -4847,9 +5023,43 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
     });
   }
 
+  // The first state load can race a container restart: retry it instead of
+  // leaving the grid blank until the next SSE event happens to arrive.
+  const STATE_RETRY_MS = 3000;
+  let stateRetryTimer = null;
+  let stateLoadAttempts = 0;
+  function loadState() {
+    if (stateRetryTimer) {
+      clearTimeout(stateRetryTimer);
+      stateRetryTimer = null;
+    }
+    fetch('/api/state')
+      .then((res) => {
+        if (!res.ok) throw new Error(`state ${res.status}`);
+        return res.json();
+      })
+      .then((state) => {
+        stateLoadAttempts = 0;
+        applyState(state);
+      })
+      .catch((error) => {
+        stateLoadAttempts += 1;
+        console.error('[looparr] could not load state', error);
+        if (stateLoadAttempts < 20 && !stateRetryTimer) {
+          stateRetryTimer = setTimeout(() => {
+            stateRetryTimer = null;
+            loadState();
+          }, STATE_RETRY_MS);
+        }
+      });
+  }
+
   function connect() {
     const source = new EventSource('/api/events');
-    source.onopen = () => setConnection('online', 'connected');
+    source.onopen = () => {
+      setConnection('online', 'connected');
+      if (!app.state) loadState();
+    };
     source.onerror = () => setConnection('offline', 'reconnecting');
     source.addEventListener('state', (event) => {
       try { applyState(JSON.parse(event.data)); } catch (error) { console.error('[looparr] bad state event', error); }
@@ -4868,9 +5078,9 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
   renderAuthCard();
   showView('projects');
   loadEnvSettings();
-  fetch('/api/state').then((res) => res.json()).then(applyState).catch((error) => {
-    console.error('[looparr] could not load state', error);
-  });
+  loadState();
   connect();
   setInterval(updateAllCountdowns, 1000);
+  void refreshHosts(true);
+  setInterval(() => { void refreshHosts(true); }, 60000);
 })();

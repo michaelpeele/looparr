@@ -200,9 +200,12 @@ a { color: var(--accent); }
 
 .host-strip {
   display: grid;
-  grid-template-columns: 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
 }
+.host-health { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; min-width: 0; }
+.host-health .host-ok { border-color: rgba(74, 222, 128, 0.4); }
+.host-health .host-down { border-color: rgba(248, 113, 113, 0.45); color: #fca5a5; }
 .host-item {
   background: linear-gradient(180deg, rgba(20, 31, 49, 0.9), rgba(16, 24, 39, 0.92));
   border: 1px solid var(--border-soft);

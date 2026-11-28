@@ -53,5 +53,29 @@ assert.equal(store.getCursor(['x', 'y']), 0, 'advance wraps to the start');
 store.advance(['only'], 0);
 assert.equal(store.getCursor(['only']), 0, 'single-entry lists never move');
 
+// Cooldowns are per execution host: a provider limit on one machine's account
+// must not park the same model id behind a different account on another host.
+store.reset();
+store.markCooling('model-a', Date.now() + 60000, 'host-a');
+assert.ok(store.readyAt('model-a', 'host-a') > 0, 'the host that hit the limit cools');
+assert.equal(store.readyAt('model-a', 'host-b'), 0, 'another host keeps the model ready');
+picked = store.pick(MODELS, { host: 'host-b' });
+assert.equal(picked.id, 'model-a', 'the host-scoped pick skips only that host\'s cooldowns');
+const hostSnapshot = store.snapshot();
+assert.ok(hostSnapshot.hosts['host-a']['model-a'] > Date.now(), 'the snapshot groups cooldowns by host');
+assert.equal(hostSnapshot.hosts['host-b'], undefined, 'a ready host has no cooldown bucket');
+assert.equal(hostSnapshot.cooling['model-a'], undefined, 'host-scoped cooldowns do not leak into the global map');
+
+// A pre-scoping cooldown (no host) still gates every host until startup adopts
+// it into the machine that earned it.
+store.reset();
+store.markCooling('model-b', Date.now() + 60000);
+assert.ok(store.readyAt('model-b', 'host-a') > 0, 'legacy cooldowns apply to every host');
+assert.ok(store.readyAt('model-b', 'host-b') > 0, 'legacy cooldowns apply to every host');
+assert.equal(store.adoptLegacyCooldowns('local'), 1, 'startup adopts legacy cooldowns once');
+assert.ok(store.readyAt('model-b', 'local') > 0, 'the adopted cooldown keeps its expiry on the local host');
+assert.equal(store.readyAt('model-b', 'smolpp-ai'), 0, 'the adopted cooldown stops blocking other hosts');
+assert.equal(store.adoptLegacyCooldowns('local'), 0, 'adoption is idempotent');
+
 fs.rmSync(DIR, { recursive: true, force: true });
 console.log('rotation store: cursors persist, cooling is skipped, expiry honoured.');

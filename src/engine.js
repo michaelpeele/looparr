@@ -9,15 +9,17 @@ const chokidar = require('chokidar');
 const configStore = require('./config');
 const autoResume = require('./auto-resume');
 const logStore = require('./log-store');
+const lastRunStore = require('./last-run-store');
 const bus = require('./events');
 const planLib = require('./plan');
 const iconLib = require('./icon');
 const selfhealStatus = require('./selfheal-status');
 const sprintLib = require('./sprint');
-const { getRunner, listRunners, resolveRunnerModels } = require('./runners');
+const { getRunner, listRunners, resolveRunnerModels, runnerSupportsModel } = require('./runners');
 const { modelList, joinModelList } = require('./model-list');
 const { normalizeOpenCodeSessionId, createOpenCodeSessionCapture } = require('./runners/opencode-session');
 const paseoTransport = require('./paseo-transport');
+const hostsLib = require('./hosts');
 
 const config = configStore.loadConfig();
 const runtime = new Map();
@@ -184,6 +186,10 @@ function ensureRuntime(project) {
       iconVersion: null,
       activeRunner: '',
       activeModel: '',
+      activeHost: '',
+      hostIndex: 0,
+      hostCandidates: [],
+      runnerCandidates: [],
       opencodeSessionId: '',
       resumeSessionId: '',
       healer: null,
@@ -208,6 +214,23 @@ function ensureRuntime(project) {
         if (maxSeq > logSeq) logSeq = maxSeq;
       }
     } catch { /* ignore hydration errors */ }
+    // Display hydration: restore the last executed runner/model/host so the
+    // home and drawer cards show what actually ran even after a container
+    // restart wiped the in-memory runtime. This never changes dispatch.
+    if (!rt.activeRunner) {
+      try {
+        const last = lastRunStore.get(project.id);
+        const runner = last ? getRunner(last.runner) : null;
+        if (runner) {
+          // runnerSupportsModel accepts catalogue ids and unclaimed custom ids
+          // for this runner, and rejects foreign or unsupported ids.
+          const modelOk = Boolean(last.model) && runnerSupportsModel(runner, last.model);
+          rt.activeRunner = runner.id;
+          rt.activeModel = modelOk ? last.model : '';
+          rt.activeHost = last.host || '';
+        }
+      } catch { /* ignore hydration errors */ }
+    }
   }
   return rt;
 }
@@ -247,6 +270,9 @@ function findProject(id) {
 }
 
 const rotationStore = require('./rotation-store');
+// Cooldowns persisted before per-host scoping were earned on this machine, so
+// adopt them into the local host instead of letting them block every host.
+rotationStore.adoptLegacyCooldowns(hostsLib.LOCAL_HOST);
 const authFailures = require('./auth-failures');
 const { classifyFailure, isProviderFailure, isTransientKill, isTransientTransport, retryAfterMsFromText } = require('./failure');
 
@@ -331,6 +357,68 @@ function effectiveRunnerRotation(project) {
   return config.settings.runnerRotation === true;
 }
 
+// Project host list wins over the global list; both fall back to the default in
+// .looparr/hosts.json. Re-read on every step so a host edit needs no restart.
+function effectiveHostList(project) {
+  const names = hostsLib.resolveHostNames(hostsLib.readHosts(), { project, settings: config.settings });
+  return names.length ? names : [hostsLib.LOCAL_HOST];
+}
+
+function effectiveHostName(project) {
+  return effectiveHostList(project)[0] || hostsLib.LOCAL_HOST;
+}
+
+// Steps cycle through the configured hosts (rotation-store cursor per list).
+// The host is chosen before the runner so the runner list and the per-host
+// model cooldowns belong to the machine that will actually run the step.
+function pickHost(project) {
+  const configHosts = hostsLib.readHosts();
+  const configured = effectiveHostList(project)
+    .map((name) => configHosts.hosts[name])
+    .filter((host) => host && hostsLib.isUsableHost(host));
+  const list = (configured.length ? configured : []).map((host) => host.name);
+  if (!list.length) return { name: hostsLib.LOCAL_HOST, index: 0, list: [hostsLib.LOCAL_HOST] };
+  const start = rotationStore.getCursor(list);
+  const index = ((start % list.length) + list.length) % list.length;
+  return { name: list[index], index, list };
+}
+
+// Every usable configured host, in configured order. A step treats all of them
+// as candidates, not just the one the host cursor points at.
+function stepHostNames(project) {
+  const configHosts = hostsLib.readHosts();
+  const list = effectiveHostList(project).filter((name) => {
+    const host = configHosts.hosts[name];
+    return host && hostsLib.isUsableHost(host);
+  });
+  return list.length ? list : [hostsLib.LOCAL_HOST];
+}
+
+// The runners a machine can actually execute; an unknown host keeps the full
+// configured list so a missing host entry never blanks the step.
+function runnersForHost(project, hostName) {
+  const configured = effectiveRunnerList(project);
+  const hostDef = hostsLib.readHosts().hosts[hostName] || null;
+  const supported = configured.filter((id) => !hostDef || hostsLib.hostSupportsRunner(hostDef, id));
+  return supported.length ? supported : configured;
+}
+
+// Paseo drives the CLI itself, so it always runs on this host; healer and
+// sprint steps stay local because their git worktrees are engine-owned.
+function selectStepHost(project, rt) {
+  if (paseoTransport.isEnabled(config.settings)) {
+    rt.activeHost = hostsLib.LOCAL_HOST;
+    rt.hostIndex = 0;
+    rt.hostCandidates = [hostsLib.LOCAL_HOST];
+    return hostsLib.LOCAL_HOST;
+  }
+  const picked = pickHost(project);
+  rt.activeHost = picked.name;
+  rt.hostIndex = picked.index;
+  rt.hostCandidates = picked.list;
+  return picked.name;
+}
+
 function modelsFor(project, phase, runner) {
   return resolveRunnerModels(runner, effectiveModelList(project, phase)).models;
 }
@@ -338,7 +426,7 @@ function modelsFor(project, phase, runner) {
 // Runner rotation needs the same cooldown awareness as model rotation: a runner
 // whose every model is cooling is not a candidate while another runner is ready.
 // When all runners are cooling, report the earliest model readyAt.
-function pickRunner(project, phase, list) {
+function pickRunner(project, phase, list, host = '') {
   const start = rotationStore.getCursor(list);
   const now = Date.now();
   let earliest = Infinity;
@@ -357,7 +445,7 @@ function pickRunner(project, phase, list) {
     let ready = false;
     let runnerEarliest = Infinity;
     for (const id of models) {
-      const until = rotationStore.readyAt(id);
+      const until = rotationStore.readyAt(id, host);
       if (!until) { ready = true; break; }
       if (until < runnerEarliest) runnerEarliest = until;
     }
@@ -366,13 +454,53 @@ function pickRunner(project, phase, list) {
     appendLog(
       project.id,
       'system',
-      `Skipping ${runner.label}: models cooling (${models.join(', ')}) for another ${Math.ceil((runnerEarliest - now) / 1000)}s.`
+      `Skipping ${runner.label}${host ? ` on ${host}` : ''}: models cooling (${models.join(', ')}) for another ${Math.ceil((runnerEarliest - now) / 1000)}s.`
     );
   }
   if (earliest === Infinity && authBlocked) {
     return { id: authBlocked.id, index: start, waitMs: 0, authBlocked: true };
   }
   return { id: list[start], index: start, waitMs: earliest === Infinity ? 0 : earliest - now };
+}
+
+// Walk every configured host in cursor order and take the first one whose
+// runner set has a ready candidate. One machine's exhausted, cooling or
+// signed-out runners hand the step to the next machine instead of parking the
+// whole project. When nothing is ready, report the earliest ready candidate (or
+// the auth-blocked one) so the countdown matches the soonest usable machine.
+function pickHostRunner(project, phase) {
+  const hostList = stepHostNames(project);
+  const start = rotationStore.getCursor(hostList);
+  let cooling = null;
+  let blocked = null;
+  for (let offset = 0; offset < hostList.length; offset += 1) {
+    const hostIndex = (start + offset) % hostList.length;
+    const host = hostList[hostIndex];
+    const runnerList = runnersForHost(project, host);
+    const pick = pickRunner(project, phase, runnerList, host);
+    const candidate = { host, hostIndex, hostList, runnerList, ...pick };
+    if (!pick.authBlocked && pick.waitMs === 0) return candidate;
+    if (pick.authBlocked) blocked = blocked || candidate;
+    else if (!cooling || pick.waitMs < cooling.waitMs) cooling = candidate;
+  }
+  if (cooling) return cooling;
+  if (blocked) return blocked;
+  const fallbackRunners = runnersForHost(project, hostList[start]);
+  return {
+    host: hostList[start], hostIndex: start, hostList, runnerList: fallbackRunners,
+    id: fallbackRunners[0], index: 0, waitMs: 0
+  };
+}
+
+// True when a machine other than the one that just hit a limit has a runner
+// ready to take the step right now. A project that has such a candidate fails
+// over after a short queue hop instead of waiting out the provider window.
+function otherHostReady(project, phase, currentHost) {
+  return stepHostNames(project).some((host) => {
+    if (host === currentHost) return false;
+    const pick = pickRunner(project, phase, runnersForHost(project, host), host);
+    return !pick.authBlocked && pick.waitMs === 0;
+  });
 }
 
 function effectiveModelList(project, phase = 'seed') {
@@ -395,9 +523,17 @@ function advanceRotationCursor(project, rt, phase, runner) {
   if (configStore.resolveRotation(project, config.settings, field) && models.length > 1) {
     rotationStore.advance(models, Math.min(Math.max(rt.modelIndex, 0), models.length - 1));
   }
-  const runnerList = effectiveRunnerList(project);
+  const runnerList = rt.runnerCandidates && rt.runnerCandidates.length
+    ? rt.runnerCandidates
+    : effectiveRunnerList(project);
   if (runnerList.length > 1 && effectiveRunnerRotation(project)) {
     rotationStore.advance(runnerList, Math.max(rt.runnerIndex || 0, 0));
+  }
+  // Hosts cycle on their own cursor so every configured machine gets steps even
+  // without runner rotation.
+  const hostCandidates = rt.hostCandidates || [];
+  if (hostCandidates.length > 1) {
+    rotationStore.advance(hostCandidates, Math.max(rt.hostIndex || 0, 0));
   }
 }
 
@@ -482,11 +618,16 @@ function getState() {
         githubRepoUrl: project.githubRepoUrl || '',
         dockerRepoUrl: project.dockerRepoUrl || '',
         runner: project.runner || config.settings.globalRunner,
+        host: project.host || '',
+        effectiveHost: rt.activeHost || effectiveHostName(project),
+        effectiveHosts: effectiveHostList(project),
+        activeHost: rt.activeHost || '',
         runnerRotation: project.runnerRotation ?? null,
         effectiveRunnerRotation: effectiveRunnerRotation(project),
         effectiveRunners: joinModelList(effectiveRunnerList(project)),
         activeRunner: rt.activeRunner || '',
         activeModel: rt.activeModel || '',
+        lastRunner: (lastRunStore.get(project.id) || {}).runner || '',
         opencodeSessionId: rt.opencodeSessionId || '',
         paseoAgentId: rt.paseoAgentId || '',
         model: project.model || '',
@@ -673,6 +814,7 @@ function addProject(input) {
     name: input.name,
     path: input.path,
     runner: input.runner || config.settings.globalRunner,
+    host: input.host || '',
     model: configStore.normalizedModel(input.model, ''),
     seedModel: configStore.normalizedModel(input.seedModel, ''),
     analyzeModel: configStore.normalizedModel(input.analyzeModel, ''),
@@ -1625,7 +1767,8 @@ function maybeStartHealer(project, rt, failedPhase, opts = {}) {
       projectId: project.id,
       phase: HEALER_PHASE,
       task,
-      sessionId: ''
+      sessionId: '',
+      host: hostsLib.LOCAL_HOST
     });
   } catch (error) {
     recordHealerExit(project, rt);
@@ -2295,6 +2438,9 @@ function shortCommand(command, args) {
 // Honor it instead of re-hitting the lane on the fixed pause, bounded by a
 // safety cap so an absurd value cannot park a project indefinitely.
 const MAX_RATE_LIMIT_PAUSE_MS = 12 * 60 * 60 * 1000;
+// Short queue hop used when another host can take the step immediately: long
+// enough to leave the failed attempt behind, short enough to keep moving.
+const HOST_FAILOVER_PAUSE_MS = 5 * 1000;
 
 function rateLimitPauseMs(text) {
   const pauseSeconds = Math.max(5, Math.min(600, Number(config.settings.rateLimitPauseSeconds) || 60));
@@ -2322,21 +2468,32 @@ function rateLimitRetry(project, rt, pauseMs) {
 
 function rateLimitBackoffKey(project, rt, phase, runnerId, model) {
   const runKey = rt.modelAttemptRunKey || runKeyFor(project, phase, rt.currentTask || '');
-  return `${runKey}|${runnerId}|${model}`;
+  return `${runKey}|${rt.activeHost || ''}|${runnerId}|${model}`;
 }
 
 // A 429 gets one cooldown before failover. The next candidate is selected before
 // pausing so the resumed step starts on a different model, never the failed one.
 function pauseForRateLimitFailover(project, rt, phase, pauseMs, message) {
-  appendLog(project.id, 'system', `${message} Backing off once before failover.`);
+  // A runner on another host may be ready right now, so hand the step over
+  // quickly instead of waiting out the provider's whole retry window.
+  const failingHost = rt.activeHost || hostsLib.LOCAL_HOST;
+  const failover = otherHostReady(project, phase, failingHost);
+  const waitMs = failover ? HOST_FAILOVER_PAUSE_MS : pauseMs;
+  appendLog(
+    project.id,
+    'system',
+    failover
+      ? `${message} Handing the step to another host's runners in ${Math.round(waitMs / 1000)}s.`
+      : `${message} Backing off once before failover.`
+  );
   rt.status = 'rateLimited';
-  rt.resumeAt = Date.now() + pauseMs;
+  rt.resumeAt = Date.now() + waitMs;
   rt.nextPhase = phase;
   rt.modelFallbackPending = true;
   rt.modelAttemptRunKey = runKeyFor(project, phase, rt.currentTask || '');
   emitState();
   // Keep stepOutput until the backoff log has read the provider's window.
-  rateLimitRetry(project, rt, pauseMs);
+  rateLimitRetry(project, rt, waitMs);
   rt.stepOutput = '';
   return true;
 }
@@ -2425,9 +2582,10 @@ function tryNextCandidate(project, rt, runner, phase, code) {
   const currentModel = models[rt.modelIndex] || '';
   rt.tried.add(`${runner.id}:${currentModel}`);
   const pauseMs = rateLimitPauseMs(rt.stepOutput);
+  const host = rt.activeHost || '';
   const backoffKey = rateLimitBackoffKey(project, rt, phase, runner.id, currentModel);
   const shouldBackoff = isRate && rt.rateLimitBackoffKey !== backoffKey;
-  if (isRate && currentModel) rotationStore.markCooling(currentModel, Date.now() + pauseMs);
+  if (isRate && currentModel) rotationStore.markCooling(currentModel, Date.now() + pauseMs, host);
   const failover = (message) => {
     if (shouldBackoff) {
       rt.rateLimitBackoffKey = backoffKey;
@@ -2440,11 +2598,11 @@ function tryNextCandidate(project, rt, runner, phase, code) {
     const index = (rt.modelIndex + step) % models.length;
     const id = models[index] || '';
     if (rt.tried.has(`${runner.id}:${id}`)) continue;
-    if (isRate && rotationStore.readyAt(id) > now) {
+    if (isRate && rotationStore.readyAt(id, host) > now) {
       appendLog(
         project.id,
         'system',
-        `Skipping ${runner.label} model ${id || 'default'}: cooling for another ${Math.ceil((rotationStore.readyAt(id) - now) / 1000)}s.`
+        `Skipping ${runner.label} model ${id || 'default'}: cooling on ${host || 'local'} for another ${Math.ceil((rotationStore.readyAt(id, host) - now) / 1000)}s.`
       );
       continue;
     }
@@ -2485,7 +2643,8 @@ async function spawnRunnerAttempt(project, rt, runner, options) {
     projectId: project.id,
     phase,
     task,
-    sessionId
+    sessionId,
+    host: rt.activeHost || hostsLib.LOCAL_HOST
   });
   const paseoOn = paseoTransport.isEnabled(config.settings);
   const taskText = typeof task === 'string' ? task : String(task?.text || '');
@@ -2808,12 +2967,19 @@ function handleClose(project, rt, code, task, phase, runner) {
     if (code !== 0 && runner && runner.isRateLimit && runner.isRateLimit(rt.stepOutput)) {
       const pauseMs = rateLimitPauseMs(rt.stepOutput);
       const saturated = modelsFor(project, phase, runner)[rt.modelIndex] || '';
-      if (saturated) rotationStore.markCooling(saturated, Date.now() + pauseMs);
+      if (saturated) rotationStore.markCooling(saturated, Date.now() + pauseMs, rt.activeHost);
+      // Only this machine's list is exhausted when another host still has a
+      // ready runner: retry there after a short hop instead of the full window.
+      const failingHost = rt.activeHost || hostsLib.LOCAL_HOST;
+      const failover = otherHostReady(project, phase, failingHost);
+      const waitMs = failover ? HOST_FAILOVER_PAUSE_MS : pauseMs;
       rt.status = 'rateLimited';
-      rt.resumeAt = Date.now() + pauseMs;
+      rt.resumeAt = Date.now() + waitMs;
       rt.nextPhase = phase === RECOVER_PHASE ? recoveryFailedPhase(rt) : phase;
-      appendLog(project.id, 'system', `All candidates rate limited; next retry in ${Math.round(pauseMs / 1000)}s.`);
-      rateLimitRetry(project, rt, pauseMs);
+      appendLog(project.id, 'system', failover
+        ? `Rate limited on ${failingHost}; another host's runners are ready, retrying there in ${Math.round(waitMs / 1000)}s.`
+        : `All candidates rate limited; next retry in ${Math.round(pauseMs / 1000)}s.`);
+      rateLimitRetry(project, rt, waitMs);
       emitState();
       return;
     }
@@ -3347,7 +3513,8 @@ function startSprintRun(project, rt, entry, options = {}) {
       projectId: project.id,
       phase: 'implement',
       task: entry.taskText,
-      sessionId: ''
+      sessionId: '',
+      host: hostsLib.LOCAL_HOST
     });
   } catch (error) {
     sprintRunFailed(project, rt, entry, `Sprint implement could not build a command: ${error.message}`, '');
@@ -3701,7 +3868,27 @@ async function startStep(project) {
       return;
     }
     const runKey = runKeyFor(project, phase, task.text);
-    const runnerList = effectiveRunnerList(project);
+    // Host first: runner support and model cooldowns are per machine. With
+    // runner rotation on, the host pick walks every configured machine, so a
+    // host whose runners are all cooling hands the step to the next host's set.
+    const configuredRunners = effectiveRunnerList(project);
+    const hostPick = !paseoTransport.isEnabled(config.settings)
+      && effectiveRunnerRotation(project)
+      && configuredRunners.length > 1
+      ? pickHostRunner(project, phase)
+      : (() => {
+          const host = selectStepHost(project, rt);
+          return {
+            host, hostIndex: rt.hostIndex, hostList: rt.hostCandidates,
+            runnerList: runnersForHost(project, host)
+          };
+        })();
+    const stepHostName = hostPick.host;
+    rt.activeHost = stepHostName;
+    rt.hostIndex = hostPick.hostIndex;
+    rt.hostCandidates = hostPick.hostList;
+    const runnerList = hostPick.runnerList;
+    rt.runnerCandidates = runnerList;
     const runnerRotating = runnerList.length > 1 && effectiveRunnerRotation(project);
     if (rt.forcedRunnerId) {
       runner = getRunner(rt.forcedRunnerId);
@@ -3712,8 +3899,12 @@ async function startStep(project) {
         throw new Error(`AUTH REQUIRED: ${blocked && blocked.runnerLabel ? blocked.runnerLabel : runner.label} needs sign-in. ${blocked && blocked.hint ? blocked.hint : authFailures.hintFor(runner.id)}`);
       }
     } else {
+      // The cross-host pick already chose this host's runner; re-scanning the
+      // list would only repeat its skip logs.
       const runnerPick = runnerRotating
-        ? pickRunner(project, phase, runnerList)
+        ? (hostPick.id
+          ? { id: hostPick.id, index: hostPick.index, waitMs: hostPick.waitMs, authBlocked: hostPick.authBlocked }
+          : pickRunner(project, phase, runnerList, stepHostName))
         : (() => {
             const only = getRunner(runnerList[0]);
             if (only && authFailures.isBlocked(only.id)) return { id: runnerList[0], index: 0, waitMs: 0, authBlocked: true };
@@ -3898,7 +4089,7 @@ async function startStep(project) {
       rt.rateLimitBackoffKey = '';
     }
     if (rotating && !isFallbackRetry) {
-      const picked = rotationStore.pick(models);
+      const picked = rotationStore.pick(models, { host: stepHostName });
       if (picked.waitMs > 0) {
         rt.status = 'rateLimited';
         rt.resumeAt = Date.now() + picked.waitMs;
@@ -3917,6 +4108,11 @@ async function startStep(project) {
     else if (models.length > 1) positionNote = ` (fallback ${rt.modelIndex + 1}/${models.length})`;
     rt.activeRunner = runner.id;
     rt.activeModel = model;
+    rt.activeHost = stepHostName;
+    // Persist the executed runner/model/host so the cards survive a restart,
+    // and emit now so the card updates while the step starts, not only on close.
+    lastRunStore.record(project.id, { runner: runner.id, model, host: stepHostName });
+    emitState();
     if (runnerRotating) {
       appendLog(project.id, 'system', `Runner: ${runner.label} (rotation ${rt.runnerIndex + 1}/${runnerList.length})`);
     } else if (runnerList.length > 1) {
@@ -4502,8 +4698,15 @@ async function resumeOnStart() {
         if (sessionId && sessionUsable) sessionCause = 'session-missing';
         emitState();
       } else if (intent.resumeAt && intent.resumeAt > Date.now()) {
-        rt.resumeAt = intent.resumeAt;
+        // A provider window belongs to the host that earned it. When another
+        // configured machine has a ready runner, retry there after a short hop
+        // instead of resuming the whole wait on the limited machine.
+        const failover = otherHostReady(project, phase, rt.activeHost || hostsLib.LOCAL_HOST);
+        rt.resumeAt = failover ? Date.now() + HOST_FAILOVER_PAUSE_MS : intent.resumeAt;
         rt.status = 'rateLimited';
+        if (failover) {
+          appendLog(project.id, 'system', 'Another host has ready runners; retrying the rate-limited step there.');
+        }
         rt.opencodeSessionId = '';
         rt.resumeSessionId = '';
         if (sessionId && sessionUsable) sessionCause = 'session-missing';

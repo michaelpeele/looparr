@@ -9,6 +9,12 @@ const path = require('path');
 const STATE_PATH = process.env.LOOPARR_ROTATION_STATE
   || path.join(path.dirname(process.env.CONFIG_PATH || path.join(__dirname, '..', 'config.json')), 'rotation-state.json');
 
+// Cooldowns are scoped per execution host: a provider limit earned by the
+// account on one machine says nothing about the account behind the VPN on
+// another. A key without a host is a pre-scoping (global) cooldown and still
+// gates every host until it expires.
+const SCOPE_SEP = '\u0000';
+
 let state = null;
 
 function emptyState() {
@@ -73,27 +79,34 @@ function advance(list, servedIndex) {
   setCursor(list, (Number(servedIndex) || 0) + 1);
 }
 
-function markCooling(id, untilMs) {
+function scopedKey(id, host = '') {
+  const name = typeof host === 'string' ? host.trim() : '';
+  return name ? `${name}${SCOPE_SEP}${id}` : String(id);
+}
+
+function markCooling(id, untilMs, host = '') {
   if (!id) return;
   const current = load();
-  current.cooldowns[id] = Number(untilMs) || Date.now();
+  current.cooldowns[scopedKey(id, host)] = Number(untilMs) || Date.now();
   save();
 }
 
-function readyAt(id) {
+function readyAt(id, host = '') {
   const current = load();
-  const until = Number(current.cooldowns[id] || 0);
+  const scoped = Number(current.cooldowns[scopedKey(id, host)] || 0);
+  const global = Number(current.cooldowns[String(id)] || 0);
+  const until = Math.max(scoped, global);
   return until > Date.now() ? until : 0;
 }
 
-function isReady(id) {
-  return readyAt(id) === 0;
+function isReady(id, host = '') {
+  return readyAt(id, host) === 0;
 }
 
 // Walk the list from the stored cursor and return the first entry whose
-// cooldown has expired. When everything is cooling, report the earliest
-// readyAt instead of handing back a throttled candidate.
-function pick(list, { skipCooling = true } = {}) {
+// cooldown has expired on this host. When everything is cooling, report the
+// earliest readyAt instead of handing back a throttled candidate.
+function pick(list, { skipCooling = true, host = '' } = {}) {
   if (!Array.isArray(list) || !list.length) return { id: '', index: -1, waitMs: 0 };
   const start = getCursor(list);
   const now = Date.now();
@@ -101,7 +114,7 @@ function pick(list, { skipCooling = true } = {}) {
   for (let offset = 0; offset < list.length; offset += 1) {
     const index = (start + offset) % list.length;
     const id = list[index];
-    const ready = skipCooling ? readyAt(id) : 0;
+    const ready = skipCooling ? readyAt(id, host) : 0;
     if (!ready) return { id, index, waitMs: 0 };
     if (ready < earliest) earliest = ready;
   }
@@ -110,16 +123,53 @@ function pick(list, { skipCooling = true } = {}) {
 
 // Read-only view of the active cooldowns for the dashboard: model/subject id to
 // the epoch ms it becomes usable again. Expired entries are pruned first.
+// Cooldowns written before host scoping have no machine yet. Adopt them into
+// the local host (where every step ran back then) so they stop blocking the
+// other machines; expired entries are simply dropped.
+function adoptLegacyCooldowns(host) {
+  const name = typeof host === 'string' ? host.trim() : '';
+  if (!name) return 0;
+  const current = load();
+  let moved = 0;
+  let changed = false;
+  const now = Date.now();
+  for (const key of Object.keys(current.cooldowns)) {
+    if (key.includes(SCOPE_SEP)) continue;
+    const value = Number(current.cooldowns[key]) || 0;
+    delete current.cooldowns[key];
+    changed = true;
+    if (!(value > now)) continue;
+    const scoped = scopedKey(key, name);
+    current.cooldowns[scoped] = Math.max(Number(current.cooldowns[scoped]) || 0, value);
+    moved += 1;
+  }
+  if (changed) save();
+  return moved;
+}
+
+// `cooling` keeps the legacy unscoped view; `hosts` groups host-scoped
+// cooldowns by execution host. Keeping them separate is what lets the runner
+// card show a model as limited on one machine and ready on another.
 function snapshot() {
   const current = load();
   prune();
   const now = Date.now();
   const cooling = {};
-  for (const [id, until] of Object.entries(current.cooldowns)) {
+  const hosts = {};
+  for (const [key, until] of Object.entries(current.cooldowns)) {
     const value = Number(until);
-    if (value > now) cooling[id] = value;
+    if (!(value > now)) continue;
+    const sep = key.indexOf(SCOPE_SEP);
+    if (sep < 0) {
+      cooling[key] = value;
+      continue;
+    }
+    const host = key.slice(0, sep);
+    const id = key.slice(sep + 1);
+    if (!hosts[host]) hosts[host] = {};
+    hosts[host][id] = value;
   }
-  return { cooling };
+  return { cooling, hosts };
 }
 
 function reset() {
@@ -132,6 +182,8 @@ module.exports = {
   load,
   save,
   cursorKey,
+  scopedKey,
+  adoptLegacyCooldowns,
   getCursor,
   setCursor,
   advance,

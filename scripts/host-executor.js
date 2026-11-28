@@ -14,6 +14,7 @@ const {
   createOpenCodeSessionCapture
 } = require('../src/runners/opencode-session');
 const selfhealStatus = require('../src/selfheal-status');
+const hostsLib = require('../src/hosts');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 const DEFAULT_PROJECTS_ROOT = '/home/michaelpeele/ai-projects';
@@ -133,6 +134,197 @@ let managedServer = null;
 function isInside(root, target) {
   const relative = path.relative(root, target);
   return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+}
+
+// Remote hosts are reached with the same key the host executor already uses for
+// git, so no password is ever prompted: batch mode turns a missing key into a
+// clean failure instead of a hung step.
+const SSH_BASE_OPTIONS = [
+  '-o', 'BatchMode=yes',
+  '-o', 'ServerAliveInterval=15',
+  '-o', 'ServerAliveCountMax=4'
+];
+
+function sshArgs(host, { attempts = 1, connectTimeout } = {}) {
+  const timeout = Number.isInteger(connectTimeout) ? connectTimeout : host.connectTimeoutSeconds;
+  const args = [...SSH_BASE_OPTIONS, '-o', `ConnectTimeout=${timeout}`, '-o', `ConnectionAttempts=${Math.max(1, attempts)}`];
+  if (host.port && host.port !== 22) args.push('-p', String(host.port));
+  if (host.identityFile) args.push('-i', host.identityFile);
+  args.push('-T');
+  return args;
+}
+
+function shellQuote(value) {
+  return `'${String(value).replace(/'/g, `'\\''`)}'`;
+}
+
+function remotePidPath(runKey) {
+  return `"$HOME/.looparr/run-${runKey}.pid"`;
+}
+
+// The remote wrapper writes its own pid before exec, so the pid file names the
+// CLI process itself and cancel can signal the whole tree. requireMount guards
+// a dropped sshfs mount: without it the run would edit an empty directory that
+// looks like the project.
+function remoteRunScript({ host, cwd, command, args, runKey }) {
+  const steps = [];
+  if (host.requireMount) {
+    steps.push(`mountpoint -q -- ${shellQuote(host.projectsRoot)} || { printf 'LOOPARR_MOUNT_MISSING %s\\n' ${shellQuote(host.projectsRoot)} >&2; exit 97; }`);
+  }
+  steps.push('mkdir -p "$HOME/.looparr"');
+  steps.push(`cd ${shellQuote(cwd)} || { printf 'LOOPARR_CWD_MISSING %s\\n' ${shellQuote(cwd)} >&2; exit 97; }`);
+  steps.push(`printf '%s' "$$" > ${remotePidPath(runKey)}`);
+  steps.push(`exec ${shellQuote(command)}${args.length ? ` ${args.map(shellQuote).join(' ')}` : ''}`);
+  return steps.join('\n');
+}
+
+function cancelRemoteScript(runKey) {
+  const pidPath = remotePidPath(runKey);
+  return [
+    `if [ -f ${pidPath} ]; then`,
+    `pid=$(cat ${pidPath})`,
+    `if [ -n "$pid" ]; then`,
+    'pkill -TERM -P "$pid" 2>/dev/null || true',
+    'kill -TERM "$pid" 2>/dev/null || true',
+    'sleep 1',
+    'pkill -KILL -P "$pid" 2>/dev/null || true',
+    'kill -KILL "$pid" 2>/dev/null || true',
+    'fi',
+    `rm -f ${pidPath}`,
+    'fi'
+  ].join('\n');
+}
+
+function runSsh(host, script, timeoutMs, options = {}) {
+  return new Promise((resolve) => {
+    let child;
+    try {
+      child = spawn('ssh', [...sshArgs(host, options), `${host.user}@${host.address}`, script], {
+        cwd: projectsRoot,
+        env: process.env,
+        shell: false,
+        stdio: ['ignore', 'pipe', 'pipe']
+      });
+    } catch (error) {
+      resolve({ ok: false, code: null, out: '', err: error.message });
+      return;
+    }
+    let out = '';
+    let err = '';
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(result);
+    };
+    const timer = setTimeout(() => {
+      try { child.kill('SIGKILL'); } catch { /* already gone */ }
+      finish({ ok: false, code: null, out, err: err || 'ssh timed out' });
+    }, timeoutMs);
+    child.stdout.on('data', (chunk) => { out += chunk; });
+    child.stderr.on('data', (chunk) => { err += chunk; });
+    child.on('error', (error) => finish({ ok: false, code: null, out, err: error.message }));
+    child.on('close', (code) => finish({ ok: code === 0, code, out, err }));
+  });
+}
+
+async function cancelRemoteRun(host, runKey) {
+  await runSsh(host, cancelRemoteScript(runKey), 10000, { attempts: 2 });
+}
+
+function localRunnerAvailable(bin) {
+  if (!bin) return false;
+  if (bin.includes('/')) return fs.existsSync(bin);
+  try {
+    return spawnSync('sh', ['-c', `command -v ${shellQuote(bin)}`], { timeout: 3000, stdio: 'ignore' }).status === 0;
+  } catch {
+    return false;
+  }
+}
+
+// Health only asks whether a CLI and the projects tree are present. It never
+// runs `--version`: freebuff downloads ~49 MB on that flag, and a health poll
+// must stay read-only.
+function parseRemoteHealth(out) {
+  const health = { mount: '', runners: {}, load: '' };
+  for (const rawLine of String(out).split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const index = line.indexOf('=');
+    if (index < 0) continue;
+    const key = line.slice(0, index);
+    const value = line.slice(index + 1).trim();
+    if (key === 'mount') health.mount = value;
+    else if (key === 'load') health.load = value;
+    else if (hostsLib.RUNNERS.includes(key)) health.runners[key] = value && value !== 'none' ? value : '';
+  }
+  return health;
+}
+
+let healthCache = { at: 0, value: null };
+
+async function probeHost(host) {
+  const checkedAt = new Date().toISOString();
+  if (host.transport !== 'ssh') {
+    const runners = {
+      opencode: localRunnerAvailable(opencodeBin) ? opencodeBin : '',
+      kilo: localRunnerAvailable(kiloBin) ? kiloBin : '',
+      vibe: localRunnerAvailable(vibeBin) ? vibeBin : ''
+    };
+    return { ok: true, checkedAt, detail: 'local', mount: 'ok', runners };
+  }
+  if (!hostsLib.isUsableHost(host)) {
+    return { ok: false, checkedAt, detail: 'host is missing address, user, or projectsRoot', mount: '', runners: {} };
+  }
+  const probe = [
+    `printf 'mount='; if mountpoint -q -- ${shellQuote(host.projectsRoot)}; then printf 'ok\\n'; else printf 'missing\\n'; fi`,
+    'for b in opencode kilo vibe; do printf "%s=" "$b"; command -v "$b" || printf none; printf "\\n"; done',
+    'printf "load="; cut -d" " -f1 /proc/loadavg'
+  ].join('\n');
+  // Two short connects: the link to the Pi drops the first SYN often, and a
+  // health poll must stay fast enough for the UI's 15s relay timeout.
+  const result = await runSsh(host, probe, 14000, { attempts: 2, connectTimeout: 4 });
+  if (!result.ok) {
+    const detail = (result.err || '').trim().split(/\r?\n/).slice(-1)[0] || 'ssh failed';
+    return { ok: false, checkedAt, detail, mount: '', runners: {} };
+  }
+  const health = parseRemoteHealth(result.out);
+  const missingMount = host.requireMount && health.mount !== 'ok';
+  const available = Object.entries(health.runners).filter(([, bin]) => Boolean(bin)).map(([id]) => id);
+  return {
+    ok: !missingMount && available.length > 0,
+    checkedAt,
+    detail: missingMount
+      ? `projects mount missing at ${host.projectsRoot}`
+      : (available.length ? `ssh ok · load ${health.load || '?'}` : 'no CLI found on host'),
+    mount: health.mount,
+    load: health.load,
+    runners: health.runners
+  };
+}
+
+async function hostsReport({ refresh = false } = {}) {
+  if (!refresh && healthCache.value && Date.now() - healthCache.at < 15000) return healthCache.value;
+  const config = hostsLib.readHosts();
+  const hosts = [];
+  for (const host of config.list) {
+    hosts.push({
+      name: host.name,
+      label: host.label,
+      transport: host.transport,
+      address: host.address,
+      user: host.user,
+      port: host.port,
+      projectsRoot: host.projectsRoot,
+      requireMount: host.requireMount,
+      runners: host.runners.slice(),
+      health: await probeHost(host)
+    });
+  }
+  const value = { ok: true, defaultHost: config.defaultHost, path: config.path, error: config.error, hosts };
+  healthCache = { at: Date.now(), value };
+  return value;
 }
 
 function normalizeRunner(value) {
@@ -328,14 +520,40 @@ function validateRun(payload) {
     return real;
   });
 
+  const config = hostsLib.readHosts();
+  const hostName = hostsLib.hostName(payload.host);
+  const host = (hostName && config.hosts[hostName]) || config.hosts[config.defaultHost];
+  if (!host) throw new Error('unknown host');
+  if (!hostsLib.isUsableHost(host)) throw new Error(`host ${host.name} is missing address, user, or projectsRoot`);
+  const remoteCwd = host.transport === 'ssh' ? hostsLib.remotePath(host, cwd, projectsRoot) : '';
+  const remoteFiles = host.transport === 'ssh'
+    ? checkedFiles.map((file) => hostsLib.remotePath(host, file, projectsRoot))
+    : [];
+
   const model = normalizeModel(payload.model);
   const runner = normalizeRunner(payload.runner);
+  if (!hostsLib.hostSupportsRunner(host, runner)) {
+    throw new Error(`runner ${runner} is not available on host ${host.name}`);
+  }
   const projectId = typeof payload.projectId === 'string' && payload.projectId.trim()
     ? payload.projectId.trim().slice(0, 128)
     : '';
   const sessionId = normalizeOpenCodeSessionId(payload.sessionId);
   const sessionInvalid = typeof payload.sessionId === 'string' && payload.sessionId.trim() !== '' && !sessionId;
-  return { prompt: payload.prompt, cwd, files: checkedFiles, model, runner, runKey: payload.runKey, projectId, sessionId, sessionInvalid };
+  return {
+    prompt: payload.prompt,
+    cwd,
+    files: checkedFiles,
+    remoteFiles,
+    remoteCwd,
+    host,
+    model,
+    runner,
+    runKey: payload.runKey,
+    projectId,
+    sessionId,
+    sessionInvalid
+  };
 }
 
 function wait(ms) {
@@ -354,6 +572,13 @@ async function terminateEntry(entry) {
   if (!exited && child.exitCode === null && child.signalCode === null) {
     child.kill('SIGKILL');
     await closed;
+  }
+  // Killing the local ssh only drops the transport; the remote CLI keeps
+  // running unless it is told to stop.
+  if (typeof entry.cancelRemote === 'function') {
+    try {
+      await entry.cancelRemote();
+    } catch { /* the host may already be gone */ }
   }
 }
 
@@ -644,6 +869,7 @@ async function handleRun(req, res) {
     return sendJson(res, 400, { error: error.message });
   }
 
+  const remote = payload.host.transport === 'ssh';
   let command;
   let args;
   let sessionCapture = null;
@@ -662,6 +888,16 @@ async function handleRun(req, res) {
     } catch (error) {
       return sendJson(res, 400, { error: error.message });
     }
+  } else if (remote) {
+    // The remote OpenCode keeps its own service; this executor does not own it,
+    // so the run gets no attach URL and always starts a fresh session.
+    command = payload.host.bins.opencode || 'opencode';
+    args = ['run', '--auto', '--format', 'json'];
+    if (payload.sessionId) sessionFrame = '[host-executor] remote host starts a fresh session\n';
+    payload.sessionId = '';
+    if (payload.model) args.push('--model', payload.model);
+    for (const file of payload.remoteFiles) args.push('--file', file);
+    args.push(payload.prompt);
   } else {
     let serverUrl;
     try {
@@ -692,6 +928,9 @@ async function handleRun(req, res) {
     sessionCapture = createOpenCodeSessionCapture();
     payload.sessionId = resumeSessionId;
   }
+  if (remote && payload.runner !== 'opencode') {
+    command = payload.host.bins[payload.runner] || payload.runner;
+  }
 
   res.writeHead(200, {
     'content-type': 'application/x-ndjson; charset=utf-8',
@@ -706,12 +945,30 @@ async function handleRun(req, res) {
 
   let child;
   try {
-    child = spawn(command, args, {
-      cwd: payload.cwd,
-      env: process.env,
-      shell: false,
-      stdio: ['ignore', 'pipe', 'pipe']
-    });
+    if (remote) {
+      const script = remoteRunScript({
+        host: payload.host,
+        cwd: payload.remoteCwd,
+        command,
+        args,
+        runKey: payload.runKey
+      });
+      // ConnectionAttempts rides out the flaky link to smolpp-ai (the host is
+      // reached over wifi/mDNS and drops the first TCP connect often).
+      child = spawn('ssh', [...sshArgs(payload.host, { attempts: 3 }), `${payload.host.user}@${payload.host.address}`, script], {
+        cwd: projectsRoot,
+        env: process.env,
+        shell: false,
+        stdio: ['ignore', 'pipe', 'pipe']
+      });
+    } else {
+      child = spawn(command, args, {
+        cwd: payload.cwd,
+        env: process.env,
+        shell: false,
+        stdio: ['ignore', 'pipe', 'pipe']
+      });
+    }
   } catch (error) {
     releaseReplacement();
     frame(res, { stream: 'err', text: `[host-executor] ${error.message}\n` });
@@ -727,8 +984,10 @@ async function handleRun(req, res) {
     runner: payload.runner,
     projectId: payload.projectId,
     cwd: payload.cwd,
+    host: payload.host.name,
     startedAt: new Date().toISOString(),
     opencodeSessionId: payload.sessionId || '',
+    cancelRemote: remote ? () => cancelRemoteRun(payload.host, payload.runKey) : null,
     finish: null
   };
   entry.finish = (code) => {
@@ -911,8 +1170,18 @@ const server = http.createServer((req, res) => {
       opencodeBin,
       kiloProvider: providerStatus.status,
       kiloProviderPath: providerStatus.path,
-      runnerBinaries: { opencode: opencodeBin, kilo: kiloBin, vibe: vibeBin }
+      runnerBinaries: { opencode: opencodeBin, kilo: kiloBin, vibe: vibeBin },
+      hostsPath: hostsLib.HOSTS_PATH,
+      hostsError: hostsLib.readHosts().error
     });
+  }
+  if (req.url.startsWith('/hosts') && req.method === 'GET') {
+    if (!authorized(req)) return sendJson(res, 401, { error: 'unauthorized' });
+    const refresh = req.url.includes('refresh=1');
+    return hostsReport({ refresh }).then(
+      (report) => sendJson(res, 200, report),
+      (error) => sendJson(res, 500, { error: error.message })
+    );
   }
   if (req.url === '/active' && req.method === 'GET') {
     if (!authorized(req)) return sendJson(res, 401, { error: 'unauthorized' });
@@ -921,6 +1190,7 @@ const server = http.createServer((req, res) => {
       runner: entry.runner || 'opencode',
       projectId: entry.projectId || '',
       cwd: entry.cwd || '',
+      host: entry.host || 'local',
       startedAt: entry.startedAt,
       ...(entry.opencodeSessionId ? { opencodeSessionId: entry.opencodeSessionId } : {})
     }));
