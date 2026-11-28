@@ -38,6 +38,10 @@
       <path d="M6 13V9h3v4M10 13V9h3v4M14 13V9h3v4"/>
       <path d="M18 11h2a2 2 0 0 1 2 2v1h-4v-3Z"/>
     </symbol>
+    <symbol id="icon-release" viewBox="0 0 24 24">
+      <path d="M12 20V4"/>
+      <path d="m5 11 7-7 7 7"/>
+    </symbol>
     <symbol id="icon-play" viewBox="0 0 24 24">
       <path d="M7 4.5v15l12-7.5-12-7.5Z"/>
     </symbol>
@@ -475,7 +479,7 @@
           <button class="icon-button drawer-close" id="drawer-close" type="button" aria-label="Close project details">✕</button>
         </div>
         <p class="card-task task-detail-wrap" data-task-field="current" data-project-id="" data-fallback="true"><span class="task-detail-text task-detail-clamped" id="drawer-task">—</span><button class="task-expand-toggle" id="drawer-task-toggle" type="button" aria-controls="drawer-task" aria-expanded="false" aria-label="Expand current task" title="Expand current task" hidden>▼</button></p>
-        <div class="card-model mono" id="drawer-card-model">—</div><div class="card-model-row"><button type="button" class="icon-button terminal-button" id="drawer-terminal-button" aria-label="Open agent terminal" title="Agent terminal"><svg class="terminal-icon" aria-hidden="true" focusable="false"><use href="#icon-terminal"></use></svg></button><a class="icon-button repo-link" data-repo-link="github" hidden target="_blank" rel="noopener noreferrer" aria-label="Open GitHub repository" title="GitHub repository"><svg class="repo-icon" aria-hidden="true" focusable="false"><use href="#icon-github"></use></svg></a><a class="icon-button repo-link" data-repo-link="docker" hidden target="_blank" rel="noopener noreferrer" aria-label="Open Docker image repository" title="Docker image repository"><svg class="repo-icon" aria-hidden="true" focusable="false"><use href="#icon-docker"></use></svg></a></div>
+        <div class="card-model mono" id="drawer-card-model">—</div><div class="card-model-row"><button type="button" class="icon-button terminal-button" id="drawer-terminal-button" aria-label="Open agent terminal" title="Agent terminal"><svg class="terminal-icon" aria-hidden="true" focusable="false"><use href="#icon-terminal"></use></svg></button><a class="icon-button repo-link" data-repo-link="github" hidden target="_blank" rel="noopener noreferrer" aria-label="Open GitHub repository" title="GitHub repository"><svg class="repo-icon" aria-hidden="true" focusable="false"><use href="#icon-github"></use></svg></a><a class="icon-button repo-link" data-repo-link="docker" hidden target="_blank" rel="noopener noreferrer" aria-label="Open Docker image repository" title="Docker image repository"><svg class="repo-icon" aria-hidden="true" focusable="false"><use href="#icon-docker"></use></svg></a><button type="button" class="icon-button release-button" id="drawer-release-button" data-action="release" aria-label="Publish release" title="Publish release"><svg class="release-icon" aria-hidden="true" focusable="false"><use href="#icon-release"></use></svg></button></div>
         <div class="card-up" data-task-field="next" data-project-id="" data-fallback="true"><strong>Up next:</strong> <span class="task-detail-wrap"><span class="task-detail-text task-detail-clamped" id="drawer-next">—</span><button class="task-expand-toggle" id="drawer-next-toggle" type="button" aria-controls="drawer-next" aria-expanded="false" aria-label="Expand up next" title="Expand up next" hidden>▼</button></span></div>
       </div>
     </div>
@@ -756,6 +760,22 @@
       <div class="folder-browser-actions plan-file-modal-actions">
         <button class="button" type="button" id="modal-task-cancel">Cancel</button>
         <button class="button primary" type="button" id="modal-task-add">Add task</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="release-modal" class="folder-browser release-modal" aria-labelledby="release-modal-title">
+    <div class="folder-browser-header">
+      <h2 id="release-modal-title">Publish release</h2>
+    </div>
+    <div class="folder-browser-body">
+      <p id="release-modal-prompt" class="muted">Choose the version increment. A <code>v*</code> tag push starts the Docker publish workflow.</p>
+    </div>
+    <div class="folder-browser-footer">
+      <div class="folder-browser-actions plan-file-modal-actions">
+        <button class="button" type="button" data-release-increment="minor">+0.1</button>
+        <button class="button primary" type="button" data-release-increment="major">+1.0</button>
+        <button class="button" type="button" data-release-cancel>Cancel</button>
       </div>
     </div>
   </dialog>

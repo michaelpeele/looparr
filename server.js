@@ -14,6 +14,7 @@ const iconPngLib = require('./src/icon-png');
 const widgetPayload = require('./src/widget-payload');
 const { getRunner, listRunners } = require('./src/runners');
 const hostsLib = require('./src/hosts');
+const releaseLib = require('./src/release');
 const { parseModelList } = require('./src/model-list');
 
 const app = express();
@@ -380,6 +381,40 @@ const PROMPT_TEMPLATE_FIELDS = configStore.PROMPT_TEMPLATE_FIELDS;
 app.get('/api/state', (req, res) => {
   res.set('Cache-Control', 'no-store');
   res.json(engine.getState());
+});
+
+function releaseRepoRoot() {
+  const override = process.env.LOOPARR_RELEASE_REPO;
+  if (override && String(override).trim()) return path.resolve(override);
+  const sourceRoot = path.resolve(__dirname);
+  if (fs.existsSync(path.join(sourceRoot, '.git'))) return sourceRoot;
+  // The published image has no .git directory, but compose mounts the host
+  // projects tree at the same absolute path. Use that checkout so the card
+  // reflects the real tag/commitsAhead instead of an empty repository.
+  const hostedRoot = path.resolve(PROJECTS_ROOT, 'looparr');
+  if (fs.existsSync(path.join(hostedRoot, '.git'))) return hostedRoot;
+  return sourceRoot;
+}
+
+app.get('/api/release', (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  return res.json(releaseLib.getReleaseState(releaseRepoRoot()));
+});
+
+app.post('/api/release', (req, res) => {
+  const increment = req.body && req.body.increment;
+  if (increment !== 'minor' && increment !== 'major') {
+    return fail(res, 400, 'increment must be minor or major');
+  }
+  if (releaseLib.hasRunningWork(engine.getState())) {
+    return fail(res, 409, 'tasks-running');
+  }
+  const result = releaseLib.publishRelease({ repoRoot: releaseRepoRoot(), increment });
+  if (!result.ok) {
+    return fail(res, result.busy ? 409 : 500, result.error || 'Release failed');
+  }
+  releaseLib.invalidateReleaseCache(releaseRepoRoot());
+  return res.json({ ok: true, tag: result.tag });
 });
 
 // Card payload for native clients (the iOS Scriptable widget). Labels, colors

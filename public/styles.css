@@ -742,6 +742,33 @@ button.merging:disabled { opacity: 1; cursor: progress; }
 .repo-link[hidden] { display: none; }
 .repo-icon { width: 18px; height: 18px; fill: currentColor; stroke: none; }
 .repo-icon use { pointer-events: none; }
+.release-button {
+  flex: 0 0 auto;
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+}
+.release-button[hidden] { display: none; }
+.release-icon {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.release-icon use { pointer-events: none; }
+.release-button.in-sync {
+  color: var(--green, #22c55e);
+  border-color: var(--green, #22c55e);
+  opacity: 1;
+  cursor: not-allowed;
+}
+.release-button.behind { color: #facc15; border-color: #facc15; }
+.release-modal .folder-browser-actions { justify-content: flex-end; }
 .card-up strong { color: #b6c4da; font-weight: 600; white-space: nowrap; overflow-wrap: normal; margin-right: 4px; }
 
 .task-detail-wrap { display: inline-flex; align-items: flex-start; gap: 4px; max-width: 100%; min-width: 0; vertical-align: top; }
@@ -1168,6 +1195,8 @@ body.plan-dragging .checklist { cursor: grabbing; }
   .checklist { --task-controls-rail: 332px; }
   .task-controls .move-button, .task-controls .drag-handle, .task-controls .icon-button { width: 44px; height: 44px; }
   .card-controls .icon-button { width: 44px; height: 44px; }
+  .release-button { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
+  .release-modal .button { min-height: 44px; }
 }
 
 @media (max-width: 640px) {

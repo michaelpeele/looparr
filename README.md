@@ -260,6 +260,15 @@ The container serves port 3000 and persists runtime state under a `data/` volume
 
 The Docker button on project cards links to the GitHub container package page, not the raw registry host: a `ghcr.io/<owner>/<image>` reference maps to `https://github.com/users/<owner>/packages/container/package/<image>` (the raw `ghcr.io` page redirects to a malformed `github.com/-/...` URL that 404s). Any other `dockerRepoUrl` value is linked as entered.
 
+#### Release up-arrow control
+
+The up-arrow button sits to the right of the terminal, GitHub, and optional Docker buttons on both a home card and the detail drawer card. It is hidden on projects that have neither a GitHub repository nor a Docker container location (for example `splitarr` and `looparr-puck`). Where shown, it is global to the Looparr checkout, so every eligible card shows the same state:
+
+- **Green and disabled** when `HEAD` is at the latest `v*` tag (in sync).
+- **Yellow and enabled** when that tag is behind `HEAD`, or when no `v*` tag exists.
+
+Clicking it offers `+0.1`, `+1.0` (major, which resets the minor to `0`), or Cancel. When no tasks are running, publishing pushes the current branch and the new annotated `v*` tag to `origin`; the tag push triggers [`.github/workflows/docker-publish.yml`](.github/workflows/docker-publish.yml), which builds and publishes the multi-arch image and `latest`. When a task is running, Looparr asks before appending two tasks to that project's plan — one for the GitHub push and one for the Docker publish — each carrying the chosen tag; duplicate task text is skipped. The button refreshes from `GET /api/release` after a publish. `POST /api/release` rejects invalid increments and returns HTTP 409 while work is active. `LOOPARR_RELEASE_REPO` overrides the checkout path; otherwise the app uses its own source root, falling back to the mounted `looparr` checkout under `LOOPARR_PROJECTS_ROOT` when the image itself has no `.git`.
+
 ### Files
 
 - `Dockerfile`: Node 20 image, production dependencies only, no OpenCode install.
@@ -449,4 +458,4 @@ looparr/
 
 ## Git
 
-The remote is <https://github.com/michaelpeele/looparr.git> (private). `master` is pushed to `origin` and `v1.0` is tagged. Add a remote only when you want to publish it.
+The remote is <https://github.com/michaelpeele/looparr.git> (private). `master` is pushed to `origin`, and releases are annotated `v*` tags (currently `v1.1`). Add a remote only when you want to publish it; use the card up-arrow control for routine releases so the branch and tag are pushed together and the Docker publish workflow is triggered.

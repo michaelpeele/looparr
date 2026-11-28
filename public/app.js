@@ -180,6 +180,9 @@
     terminalFollow: $('terminal-follow'),
     terminalLogList: $('terminal-log-list'),
     drawerTerminalButton: $('drawer-terminal-button'),
+    drawerReleaseButton: $('drawer-release-button'),
+    releaseModal: $('release-modal'),
+    releaseModalPrompt: $('release-modal-prompt'),
     addTaskModal: $('add-task-modal'),
     modalTaskInput: $('modal-task-input'),
     modalTaskSprintSelect: $('modal-task-sprint-select'),
@@ -314,6 +317,8 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
 
   const app = {
     state: null,
+    release: null,
+    releaseBusy: false,
     view: 'projects',
     logs: new Map(),
     drawerId: null,
@@ -1841,7 +1846,7 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
         <span class="badge idle"></span>
       </div>
       <p class="card-task task-detail-wrap" data-task-field="current" data-project-id="${esc(project.id)}" data-fallback="true"><span class="task-detail-text task-detail-clamped" id="${currentTextId}"></span><button class="task-expand-toggle" type="button" aria-controls="${currentTextId}" aria-expanded="false" aria-label="Expand current task" title="Expand current task" hidden>▼</button></p>
-      <div class="card-model mono"></div><div class="card-model-row"><button class="icon-button terminal-button" type="button" aria-label="Open agent terminal" title="Agent terminal"><svg class="terminal-icon" aria-hidden="true" focusable="false"><use href="#icon-terminal"></use></svg></button><a class="icon-button repo-link" data-repo-link="github" hidden target="_blank" rel="noopener noreferrer" aria-label="Open GitHub repository" title="GitHub repository"><svg class="repo-icon" aria-hidden="true" focusable="false"><use href="#icon-github"></use></svg></a><a class="icon-button repo-link" data-repo-link="docker" hidden target="_blank" rel="noopener noreferrer" aria-label="Open Docker image repository" title="Docker image repository"><svg class="repo-icon" aria-hidden="true" focusable="false"><use href="#icon-docker"></use></svg></a></div>
+      <div class="card-model mono"></div><div class="card-model-row"><button class="icon-button terminal-button" type="button" aria-label="Open agent terminal" title="Agent terminal"><svg class="terminal-icon" aria-hidden="true" focusable="false"><use href="#icon-terminal"></use></svg></button><a class="icon-button repo-link" data-repo-link="github" hidden target="_blank" rel="noopener noreferrer" aria-label="Open GitHub repository" title="GitHub repository"><svg class="repo-icon" aria-hidden="true" focusable="false"><use href="#icon-github"></use></svg></a><a class="icon-button repo-link" data-repo-link="docker" hidden target="_blank" rel="noopener noreferrer" aria-label="Open Docker image repository" title="Docker image repository"><svg class="repo-icon" aria-hidden="true" focusable="false"><use href="#icon-docker"></use></svg></a><button class="icon-button release-button" type="button" data-action="release" aria-label="Publish release" title="Publish release"><svg class="release-icon" aria-hidden="true" focusable="false"><use href="#icon-release"></use></svg></button></div>
       <div class="card-up" data-task-field="next" data-project-id="${esc(project.id)}" data-fallback="true"><strong>Up next:</strong> <span class="task-detail-wrap"><span class="task-detail-text task-detail-clamped" id="${nextTextId}"></span><button class="task-expand-toggle" type="button" aria-controls="${nextTextId}" aria-expanded="false" aria-label="Expand up next" title="Expand up next" hidden>▼</button></span></div>
       <div class="card-bottom">
       <button class="button small self-heal-merge" type="button" data-action="merge-selfheal" title="Merge healed branch and rebuild" aria-label="Merge healed branch and rebuild" hidden>Merge</button>
@@ -1881,6 +1886,10 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
       link.addEventListener('click', (event) => {
         event.stopPropagation();
       });
+    });
+    card.querySelector('.release-button').addEventListener('click', (event) => {
+      event.stopPropagation();
+      handleReleaseClick(project.id);
     });
 
     card.querySelector('.card-controls').addEventListener('click', (event) => {
@@ -2008,6 +2017,7 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
 
   function renderRepoLinks(rowElement, project) {
     if (!rowElement) return;
+    let hasReleaseTarget = false;
     const apply = (key, value) => {
       const link = rowElement.querySelector(`.repo-link[data-repo-link="${key}"]`);
       if (!link) return;
@@ -2016,6 +2026,7 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
         link.setAttribute('href', url);
         link.setAttribute('title', key === 'github' ? 'GitHub repository' : 'Docker image repository');
         link.hidden = false;
+        hasReleaseTarget = true;
       } else {
         link.removeAttribute('href');
         link.hidden = true;
@@ -2023,6 +2034,10 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
     };
     apply('github', project.githubRepoUrl);
     apply('docker', project.dockerRepoUrl);
+    // The up-arrow publishes a release, so it has no meaning on a project with
+    // neither a GitHub repository nor a container location (e.g. splitarr).
+    const releaseButton = rowElement.querySelector('.release-button');
+    if (releaseButton) releaseButton.hidden = !hasReleaseTarget;
   }
 
   function normalizedRepoLink(value) {
@@ -2172,6 +2187,150 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
   function flashCard(card, message) {
     card.flash = { message, until: Date.now() + 5000 };
     updateCountdown(card, card._project);
+  }
+
+  /* ---------- release control ---------- */
+
+  let releaseModalResolver = null;
+
+  function hasRunningWork(state) {
+    return (state?.projects || []).some((project) => project && (project.active === true || project.awaitingSlot === true));
+  }
+
+  function parseReleaseVersion(tag) {
+    const match = /^v(\d+)\.(\d+)$/.exec(String(tag || ''));
+    return match ? { major: Number(match[1]), minor: Number(match[2]) } : null;
+  }
+
+  function nextReleaseVersion(release, increment) {
+    const version = release?.version || parseReleaseVersion(release?.tag || release?.currentVersion || '');
+    const major = Number.isFinite(Number(version?.major)) ? Number(version.major) : 0;
+    const minor = Number.isFinite(Number(version?.minor)) ? Number(version.minor) : 0;
+    return increment === 'major' ? `v${major + 1}.0` : `v${major}.${minor + 1}`;
+  }
+
+  function updateReleaseButtons() {
+    const release = app.release;
+    document.querySelectorAll('.release-button').forEach((button) => {
+      if (!release) {
+        button.classList.remove('in-sync', 'behind');
+        button.disabled = true;
+        button.title = 'Release state unavailable';
+        button.setAttribute('aria-label', button.title);
+        return;
+      }
+      button.classList.toggle('in-sync', !release.behind);
+      button.classList.toggle('behind', Boolean(release.behind));
+      button.disabled = !release.behind || app.releaseBusy;
+      const version = release.tag || release.currentVersion || '';
+      const label = release.behind ? `Publish release (behind ${version})` : `In sync with ${version}`;
+      button.title = label;
+      button.setAttribute('aria-label', label);
+    });
+  }
+
+  async function loadRelease() {
+    try {
+      app.release = await api('/api/release');
+    } catch (error) {
+      console.warn('[looparr] could not load release state', error);
+      app.release = null;
+    } finally {
+      updateReleaseButtons();
+    }
+  }
+
+  function closeReleaseDialog(value) {
+    const resolver = releaseModalResolver;
+    releaseModalResolver = null;
+    if (dom.releaseModal?.open && typeof dom.releaseModal.close === 'function') dom.releaseModal.close();
+    if (resolver) resolver(value);
+  }
+
+  function chooseReleaseIncrement() {
+    if (!dom.releaseModal) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      releaseModalResolver = resolve;
+      if (dom.releaseModalPrompt) {
+        dom.releaseModalPrompt.textContent = `Current release: ${app.release?.tag || 'unknown'}. Choose the increment.`;
+      }
+      if (typeof dom.releaseModal.showModal === 'function') dom.releaseModal.showModal();
+      else dom.releaseModal.setAttribute('open', '');
+    });
+  }
+
+  function flashReleaseStatus(projectId, message) {
+    const card = [...dom.projectGrid.children].find((entry) => entry.dataset.id === projectId);
+    if (card) flashCard(card, message);
+    if (app.drawerId === projectId && dom.taskStatus) dom.taskStatus.textContent = message;
+  }
+
+  async function appendReleaseTasksToPlan(projectId, tag) {
+    if (!projectId) return;
+    const texts = [
+      `Push release ${tag} to GitHub`,
+      `Publish Docker image for ${tag}`
+    ];
+    let existing = [];
+    try {
+      const plan = await api(`/api/projects/${encodeURIComponent(projectId)}/plan`);
+      existing = (plan.tasks || []).map((task) => cleanTaskText(task.text || ''));
+    } catch (error) {
+      console.warn('[looparr] could not read the plan for release tasks', error);
+    }
+    for (const text of texts) {
+      if (existing.includes(text)) continue;
+      const added = await addTaskToProject(projectId, { text, insertPosition: 'last' });
+      if (!added) throw new Error(`Could not add: ${text}`);
+      existing.push(text);
+    }
+  }
+
+  async function handleReleaseClick(projectId) {
+    if (!app.release?.behind || app.releaseBusy) return;
+    app.releaseBusy = true;
+    updateReleaseButtons();
+    try {
+      const increment = await chooseReleaseIncrement();
+      if (!increment) return;
+      const tag = nextReleaseVersion(app.release, increment);
+      if (hasRunningWork(app.state)) {
+        const ok = window.confirm('Tasks are running. Add the GitHub and Docker release tasks to the current plan?');
+        if (!ok) return;
+        await appendReleaseTasksToPlan(projectId, tag);
+        flashReleaseStatus(projectId, `Release ${tag} tasks added to plan`);
+        return;
+      }
+      const result = await api('/api/release', {
+        method: 'POST',
+        body: JSON.stringify({ increment })
+      });
+      flashReleaseStatus(projectId, `Released ${result.tag || tag}`);
+      await loadRelease();
+    } catch (error) {
+      flashReleaseStatus(projectId, error.message || 'Release failed');
+    } finally {
+      app.releaseBusy = false;
+      updateReleaseButtons();
+    }
+  }
+
+  function bindReleaseControl() {
+    dom.releaseModal?.querySelectorAll('[data-release-increment]').forEach((button) => {
+      button.addEventListener('click', () => closeReleaseDialog(button.dataset.releaseIncrement));
+    });
+    dom.releaseModal?.querySelector('[data-release-cancel]')?.addEventListener('click', () => closeReleaseDialog(null));
+    dom.releaseModal?.addEventListener('cancel', (event) => {
+      event.preventDefault();
+      closeReleaseDialog(null);
+    });
+    dom.releaseModal?.addEventListener('click', (event) => {
+      if (event.target === dom.releaseModal) closeReleaseDialog(null);
+    });
+    dom.drawerReleaseButton?.addEventListener('click', (event) => {
+      event.stopPropagation();
+      handleReleaseClick(app.drawerId);
+    });
   }
 
   async function handleCardAction(card, action) {
@@ -3788,6 +3947,7 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
     // Cards first: the settings and host-strip updates below must never be able
     // to leave the project grid empty when one of them hits stale markup.
     renderCards(state.projects || []);
+    updateReleaseButtons();
     updateHostSummary(state);
 
     const settings = state.settings || {};
@@ -5076,6 +5236,8 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
   window.addEventListener('resize', syncAllTaskExpansion);
   bindAuthCard();
   renderAuthCard();
+  bindReleaseControl();
+  void loadRelease();
   showView('projects');
   loadEnvSettings();
   loadState();
