@@ -141,6 +141,36 @@ async function main() {
     assert.equal(cancelling.status().running, null);
   });
 
+  // 3b. Hiding touches only finished builds and survives an executor restart.
+  const hideStateFile = path.join(TEMP_DIR, 'hide.json');
+  const hideLogDir = path.join(TEMP_DIR, 'hide-logs');
+  const firstHideChild = children.length;
+  const hiding = makeQueue({ stateFile: hideStateFile, logDir: hideLogDir });
+  const finished = hiding.enqueue({ project: 'hide-me', cwd: REPO_ROOT, argv: ['docker', 'build', '.'], requestedBy: 'test' });
+  const stillActive = hiding.enqueue({ project: 'keep-me', cwd: REPO_ROOT, argv: ['docker', 'build', '.'], requestedBy: 'test' });
+  await wait();
+  check('hiding a queued or running build is a no-op', () => {
+    assert.equal(hiding.hide(stillActive.id), null);
+    assert.equal(hiding.hide(finished.id), null);
+    assert.equal(hiding.get(stillActive.id).hidden, false);
+    assert.equal(hiding.get(finished.id).hidden, false);
+  });
+  children[firstHideChild].child.emit('close', 0, null);
+  await wait();
+  check('hiding a finished build marks it hidden without deleting it', () => {
+    const hidden = hiding.hide(finished.id);
+    assert.equal(hidden.hidden, true);
+    assert.equal(hiding.get(finished.id).hidden, true);
+    assert.equal(hiding.get(finished.id).status, 'succeeded');
+  });
+  hiding.close();
+  const hiddenReload = makeQueue({ stateFile: hideStateFile, logDir: hideLogDir });
+  check('hidden builds stay hidden after a queue reload', () => {
+    assert.equal(hiddenReload.get(finished.id).hidden, true);
+    assert.equal(hiddenReload.get(finished.id).status, 'succeeded');
+  });
+  hiddenReload.close();
+
   // 4. Restart recovery: a job that was running when the executor died is failed,
   //    never left hanging in the queue.
   const stateFile = path.join(TEMP_DIR, 'restart.json');
@@ -187,6 +217,15 @@ async function main() {
     assert.ok(serverSource.includes("app.get('/api/builds'"), 'list route');
     assert.ok(serverSource.includes("app.post('/api/builds'"), 'submit route');
     assert.ok(serverSource.includes("app.post('/api/builds/:id/cancel'"), 'cancel route');
+    assert.ok(serverSource.includes("app.post('/api/builds/:id/hide'"), 'hide route');
+  });
+
+  check('the executor shares one POST action branch for cancel and hide', () => {
+    assert.ok(executorSource.includes("const action = match[3] || ''"), 'action is parsed from the build route');
+    assert.ok(
+      executorSource.includes("action === 'hide' ? buildQueue.hide(id) : buildQueue.cancel(id)"),
+      'hide and cancel use the same narrow action branch'
+    );
   });
 
   console.log('build queue tests passed');

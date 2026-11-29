@@ -36,6 +36,8 @@ assert.ok(APP.includes('if (app.state) renderRunnerStatus(app.state);'), 'the 1s
 assert.ok(APP.includes("dom.hostRunnerStatus.dataset.markup === html"), 'unchanged markup skips the DOM write');
 assert.ok(APP.includes("' runner-limited'"), 'runner-level limit gets its own class');
 assert.ok(CSS.includes('.runner-model.runner-limited'), 'styles.css emphasises a rate-limited runner');
+assert.ok(APP.includes('function compareRunnerStatusRows'), 'runner rows have a sort comparator');
+assert.ok(APP.includes('sort(compareRunnerStatusRows)'), 'active and limited rows are sorted');
 
 assert.ok(ENGINE.includes('rotation: rotationStore.snapshot()'), 'engine exposes cooldowns in /api/state');
 

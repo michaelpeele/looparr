@@ -164,6 +164,10 @@
             <h2 id="builds-heading">Build queue</h2>
             <span class="muted" id="builds-status">idle</span>
           </div>
+          <div class="build-tabs" id="builds-tabs" role="tablist" aria-label="Build queue view">
+            <button class="build-tab" id="builds-active" type="button" role="tab" aria-controls="builds-list" aria-selected="true">Active</button>
+            <button class="build-tab" id="builds-history" type="button" role="tab" aria-controls="builds-list" aria-selected="false">History</button>
+          </div>
           <div class="build-list" id="builds-list" aria-live="polite"></div>
         </section>
         </div>

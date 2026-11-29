@@ -1263,13 +1263,14 @@ function handleBuildSubmit(req, res) {
   );
 }
 
-const BUILD_ROUTE = /^\/build\/([^/?]+)(\/cancel)?$/;
+const BUILD_ROUTE = /^\/build\/([^/?]+)(\/(cancel|hide))?$/;
 
 function handleBuildRoute(req, res, match) {
   const id = decodeURIComponent(match[1]);
-  if (match[2]) {
+  const action = match[3] || '';
+  if (action) {
     if (req.method !== 'POST') return sendJson(res, 405, { error: 'method not allowed' });
-    const job = buildQueue.cancel(id);
+    const job = action === 'hide' ? buildQueue.hide(id) : buildQueue.cancel(id);
     return job ? sendJson(res, 200, { job }) : sendJson(res, 404, { error: 'unknown build' });
   }
   if (req.method !== 'GET') return sendJson(res, 405, { error: 'method not allowed' });

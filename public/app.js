@@ -10,6 +10,9 @@
     sidebar: $('sidebar'),
     sidebarNav: $('sidebar-nav'),
     sidebarBackdrop: $('sidebar-backdrop'),
+    buildsTabs: $('builds-tabs'),
+    buildsActive: $('builds-active'),
+    buildsHistory: $('builds-history'),
     buildsList: $('builds-list'),
     buildsStatus: $('builds-status'),
     settingsForm: $('settings-form'),
@@ -1623,6 +1626,20 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
     return entries;
   }
 
+  function compareTextValues(a, b) {
+    const left = String(a || '').toLowerCase();
+    const right = String(b || '').toLowerCase();
+    if (left < right) return -1;
+    if (left > right) return 1;
+    return 0;
+  }
+
+  function compareRunnerStatusRows(a, b) {
+    return compareTextValues(a.host, b.host)
+      || compareTextValues(a.runner, b.runner)
+      || compareTextValues(a.model, b.model);
+  }
+
   // Two sections: models ready to run, and models still cooling after a provider
   // limit. A runner whose every configured model is cooling is itself marked
   // rate limited instead of listing each id.
@@ -1643,29 +1660,47 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
     const active = [];
     const limited = [];
     for (const entry of runnerStatusEntries(state)) {
+      const runnerName = entry.label || entry.id;
       for (const host of entry.hosts) {
-        const hostPrefix = `${hostLabelFor(host)} · `;
+        const hostName = hostLabelFor(host);
+        const hostPrefix = `${hostName} · `;
         if (!entry.models.length) {
-          active.push({ label: `${hostPrefix}${entry.label} · default`, wait: 0 });
+          active.push({
+            label: `${hostPrefix}${runnerName} · default`,
+            host: hostName,
+            runner: runnerName,
+            model: 'default',
+            wait: 0
+          });
           continue;
         }
         const waits = entry.models.map((id) => ({ id, wait: waitFor(id, host) }));
         if (waits.every((item) => item.wait > 0)) {
           limited.push({
-            label: `${hostPrefix}${entry.label} · rate limited`,
+            label: `${hostPrefix}${runnerName} · rate limited`,
+            host: hostName,
+            runner: runnerName,
+            model: 'rate limited',
             wait: Math.min(...waits.map((item) => item.wait)),
-            runner: true
+            limitedRunner: true
           });
           continue;
         }
         for (const item of waits) {
-          const label = `${hostPrefix}${entry.label} · ${item.id}`;
-          (item.wait > 0 ? limited : active).push({ label, wait: item.wait });
+          (item.wait > 0 ? limited : active).push({
+            label: `${hostPrefix}${runnerName} · ${item.id}`,
+            host: hostName,
+            runner: runnerName,
+            model: item.id,
+            wait: item.wait
+          });
         }
       }
     }
+    active.sort(compareRunnerStatusRows);
+    limited.sort(compareRunnerStatusRows);
     const rows = (items, extraClass = '') => (items.length
-      ? items.map((item) => `<li class="runner-model ${extraClass}${item.runner ? ' runner-limited' : ''}">`
+      ? items.map((item) => `<li class="runner-model ${extraClass}${item.limitedRunner ? ' runner-limited' : ''}">`
         + `<span class="runner-model-name">${esc(item.label)}</span>`
         + `${item.wait > 0 ? `<span class="runner-model-wait">${item.wait}s</span>` : ''}`
         + '</li>').join('')
@@ -1805,6 +1840,9 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
   // Which rows have their log open across 5s polls: the list is re-rendered from
   // scratch each poll, so an open log has to be re-populated afterwards.
   const openBuildLogs = new Set();
+  const BUILD_VIEW_LIMIT = 12;
+  const FINISHED_BUILD_STATES = new Set(['succeeded', 'failed', 'cancelled']);
+  let buildsView = 'active';
 
   function fillBuildLog(row, id) {
     const pre = row.querySelector('.build-log');
@@ -1817,8 +1855,18 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
     }).catch((error) => { pre.textContent = error.message; });
   }
 
+  function renderBuildTabs() {
+    if (!dom.buildsActive || !dom.buildsHistory) return;
+    const active = buildsView === 'active';
+    dom.buildsActive.setAttribute('aria-selected', String(active));
+    dom.buildsHistory.setAttribute('aria-selected', String(!active));
+    dom.buildsActive.classList.toggle('active', active);
+    dom.buildsHistory.classList.toggle('active', !active);
+  }
+
   function renderBuilds(data) {
     if (!dom.buildsList) return;
+    renderBuildTabs();
     const jobs = data && Array.isArray(data.jobs) ? data.jobs : [];
     const running = data && data.running;
     const queued = data && Number.isInteger(data.queued) ? data.queued : 0;
@@ -1830,14 +1878,22 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
       if (data && data.error) parts.push(String(data.error));
       dom.buildsStatus.textContent = parts.join(' · ');
     }
-    if (!jobs.length) {
-      dom.buildsList.innerHTML = '<p class="muted">Nothing queued. Image builds are submitted here instead of running inside a step.</p>';
+    const visible = jobs.filter((job) => (buildsView === 'history'
+      ? FINISHED_BUILD_STATES.has(job.status) && !job.hidden
+      : job.status === 'queued' || job.status === 'running'));
+    if (!visible.length) {
+      dom.buildsList.innerHTML = buildsView === 'history'
+        ? '<p class="muted">No visible build history. Finished builds stay here until hidden.</p>'
+        : '<p class="muted">Nothing queued or running. Image builds are submitted here instead of running inside a step.</p>';
       return;
     }
-    dom.buildsList.innerHTML = jobs.slice(0, 8).map((job) => {
+    dom.buildsList.innerHTML = visible.slice(0, BUILD_VIEW_LIMIT).map((job) => {
       const cancellable = job.status === 'queued' || job.status === 'running';
       const memory = job.waitingForMemoryMb ? ` · waiting for memory (${job.waitingForMemoryMb} MB)` : '';
       const error = job.error ? `<span class="build-error">${esc(job.error)}</span>` : '';
+      const action = cancellable
+        ? '<button class="build-button" type="button" data-build-action="cancel">Cancel</button>'
+        : '<button class="build-button" type="button" data-build-action="hide">Hide</button>';
       return [
         `<div class="build-row" data-build-id="${esc(job.id)}" data-status="${esc(job.status)}">`,
         '<div class="build-main">',
@@ -1847,8 +1903,8 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
         `<span class="build-state" data-state="${esc(job.status)}">${esc(job.status)}${job.exitCode === 0 || job.exitCode ? ` (${job.exitCode})` : ''}</span>`,
         `<span class="build-meta muted">${esc(buildElapsed(job))}${esc(memory)}</span>`,
         error,
-        `<button class="build-button" type="button" data-build-action="log">Log</button>`,
-        `<button class="build-button" type="button" data-build-action="cancel" ${cancellable ? '' : 'disabled'}>Cancel</button>`,
+        '<button class="build-button" type="button" data-build-action="log">Log</button>',
+        action,
         '<pre class="build-log" hidden></pre>',
         '</div>'
       ].join('');
@@ -1885,7 +1941,28 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
       .then(() => refreshBuilds());
   }
 
+  function hideBuild(id) {
+    api(`/api/builds/${encodeURIComponent(id)}/hide`, { method: 'POST' })
+      .catch(() => {})
+      .then(() => refreshBuilds());
+  }
+
+  function setBuildsView(view) {
+    if (view === buildsView) return;
+    buildsView = view;
+    renderBuildTabs();
+    void refreshBuilds();
+  }
+
+  function bindBuildTabs() {
+    if (!dom.buildsTabs || dom.buildsTabs.dataset.bound === '1') return;
+    dom.buildsTabs.dataset.bound = '1';
+    if (dom.buildsActive) dom.buildsActive.addEventListener('click', () => setBuildsView('active'));
+    if (dom.buildsHistory) dom.buildsHistory.addEventListener('click', () => setBuildsView('history'));
+  }
+
   function bindBuilds() {
+    bindBuildTabs();
     if (!dom.buildsList || dom.buildsList.dataset.bound === '1') return;
     dom.buildsList.dataset.bound = '1';
     dom.buildsList.addEventListener('click', (event) => {
@@ -1895,6 +1972,7 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
       if (!action) return;
       if (action.dataset.buildAction === 'log') toggleBuildLog(row, row.dataset.buildId);
       if (action.dataset.buildAction === 'cancel') cancelBuild(row.dataset.buildId);
+      if (action.dataset.buildAction === 'hide') hideBuild(row.dataset.buildId);
     });
   }
 

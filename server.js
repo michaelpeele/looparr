@@ -1196,6 +1196,11 @@ app.post('/api/builds/:id/cancel', async (req, res) => {
   return res.status(result.status).json(result.body);
 });
 
+app.post('/api/builds/:id/hide', async (req, res) => {
+  const result = await relayBuildExecutor(`/build/${encodeURIComponent(req.params.id)}/hide`, { method: 'POST' });
+  return res.status(result.status).json(result.body);
+});
+
 app.get('/api/auth/clients', (req, res) => {
   const state = engine.getState();
   const blocked = Array.isArray(state.authFailures) ? state.authFailures : [];

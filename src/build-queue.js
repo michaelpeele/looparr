@@ -61,7 +61,8 @@ function view(job) {
     exitCode: Number.isInteger(job.exitCode) ? job.exitCode : null,
     error: job.error || '',
     waitingForMemoryMb: Number.isInteger(job.waitingForMemoryMb) ? job.waitingForMemoryMb : null,
-    elapsedMs: job.startedAt ? (job.finishedAt || Date.now()) - job.startedAt : 0
+    elapsedMs: job.startedAt ? (job.finishedAt || Date.now()) - job.startedAt : 0,
+    hidden: !!job.hidden
   };
 }
 
@@ -308,6 +309,14 @@ function createBuildQueue(options = {}) {
     return view(job);
   }
 
+  function hide(id) {
+    const job = jobs.find((entry) => entry.id === id);
+    if (!job || !isFinished(job)) return null;
+    job.hidden = true;
+    persist();
+    return view(job);
+  }
+
   function status() {
     return {
       running: runningJob ? view(runningJob) : null,
@@ -337,7 +346,7 @@ function createBuildQueue(options = {}) {
   }
   if (jobs.some((job) => job.status === QUEUED)) schedule(0);
 
-  return { enqueue, list, get, tail, cancel, status, close };
+  return { enqueue, list, get, tail, cancel, hide, status, close };
 }
 
 module.exports = {
