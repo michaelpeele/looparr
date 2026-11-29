@@ -106,7 +106,8 @@ function isReady(id, host = '') {
 // Walk the list from the stored cursor and return the first entry whose
 // cooldown has expired on this host. When everything is cooling, report the
 // earliest readyAt instead of handing back a throttled candidate.
-function pick(list, { skipCooling = true, host = '' } = {}) {
+// Optional skipActive: a Set of model ids to skip (e.g., already active for this host+runner).
+function pick(list, { skipCooling = true, host = '', skipActive } = {}) {
   if (!Array.isArray(list) || !list.length) return { id: '', index: -1, waitMs: 0 };
   const start = getCursor(list);
   const now = Date.now();
@@ -114,6 +115,7 @@ function pick(list, { skipCooling = true, host = '' } = {}) {
   for (let offset = 0; offset < list.length; offset += 1) {
     const index = (start + offset) % list.length;
     const id = list[index];
+    if (skipActive && skipActive.has(id)) continue;
     const ready = skipCooling ? readyAt(id, host) : 0;
     if (!ready) return { id, index, waitMs: 0 };
     if (ready < earliest) earliest = ready;

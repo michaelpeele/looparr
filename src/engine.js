@@ -47,6 +47,26 @@ let roundRobinCursor = 0;
 let lastCheckpointAt = 0;
 let lastHandoffRecoveryAt = 0;
 let lastSelfhealHeartbeatAt = 0;
+// Active (host|runner|model) combos reserved by running steps.
+const activeCombos = new Set();
+
+function comboKey(host, runner, model) {
+  return `${host}|${runner}|${model}`;
+}
+
+function getActiveCombos() {
+  return activeCombos;
+}
+
+function reserveCombo(host, runner, model) {
+  if (!host || !runner || !model) return;
+  activeCombos.add(comboKey(host, runner, model));
+}
+
+function releaseCombo(host, runner, model) {
+  if (!host || !runner || !model) return;
+  activeCombos.delete(comboKey(host, runner, model));
+}
 // One healer round per unique error, persisted across restarts so a standby
 // restart cannot replay the same foreign checkpoint. The cooldown is persisted
 // with it so a restart cannot start a second round immediately.
@@ -442,19 +462,21 @@ function pickRunner(project, phase, list, host = '') {
     }
     const models = modelsFor(project, phase, runner);
     if (!models.length) return { id: list[index], index, waitMs: 0 };
-    let ready = false;
+    // Check if any model for this runner on this host is free (not in active combos)
+    let hasFreeModel = false;
     let runnerEarliest = Infinity;
     for (const id of models) {
       const until = rotationStore.readyAt(id, host);
-      if (!until) { ready = true; break; }
-      if (until < runnerEarliest) runnerEarliest = until;
+      const comboUsed = activeCombos.has(comboKey(host, runner.id, id));
+      if (!until && !comboUsed) { hasFreeModel = true; break; }
+      if (!comboUsed && until < runnerEarliest) runnerEarliest = until;
     }
-    if (ready) return { id: list[index], index, waitMs: 0 };
+    if (hasFreeModel) return { id: list[index], index, waitMs: 0 };
     if (runnerEarliest < earliest) earliest = runnerEarliest;
     appendLog(
       project.id,
       'system',
-      `Skipping ${runner.label}${host ? ` on ${host}` : ''}: models cooling (${models.join(', ')}) for another ${Math.ceil((runnerEarliest - now) / 1000)}s.`
+      `Skipping ${runner.label}${host ? ` on ${host}` : ''}: models cooling or in use (${models.join(', ')}) for another ${Math.ceil((runnerEarliest - now) / 1000)}s.`
     );
   }
   if (earliest === Infinity && authBlocked) {
@@ -490,6 +512,23 @@ function pickHostRunner(project, phase) {
     host: hostList[start], hostIndex: start, hostList, runnerList: fallbackRunners,
     id: fallbackRunners[0], index: 0, waitMs: 0
   };
+}
+
+// Check if a host has any available (host, runner, model) combo
+function hostHasFreeCombo(project, phase, host) {
+  const runnerList = runnersForHost(project, host);
+  for (const runnerId of runnerList) {
+    const runner = getRunner(runnerId);
+    if (!runner) continue;
+    if (authFailures.isBlocked(runner.id)) continue;
+    const models = modelsFor(project, phase, runner);
+    for (const model of models) {
+      if (!activeCombos.has(comboKey(host, runner.id, model))) {
+        if (rotationStore.readyAt(model, host) === 0) return true;
+      }
+    }
+  }
+  return false;
 }
 
 // True when a machine other than the one that just hit a limit has a runner
@@ -2300,6 +2339,12 @@ function stop(id) {
     try { rt.child.kill('SIGTERM'); } catch { /* already gone */ }
     rt.child = null;
   }
+  // Stop cancels the child before its close handler runs, so release the
+  // reserved combo here or it stays blocked for the rest of this process.
+  releaseCombo(rt.activeHost, rt.activeRunner, rt.activeModel);
+  for (const run of rt.sprintRuns) {
+    releaseCombo(run.host, run.runnerId, run.model);
+  }
   if (rt.paseoAgentId) {
     paseoTransport.stopAgent(rt.paseoAgentId).catch(() => {});
     rt.paseoAgentId = '';
@@ -2632,6 +2677,10 @@ function tryNextCandidate(project, rt, runner, phase, code) {
   if (!rt.tried) rt.tried = new Set();
   const currentModel = models[rt.modelIndex] || '';
   rt.tried.add(`${runner.id}:${currentModel}`);
+  // Release the combo for the failed model before trying the next one
+  if (rt.activeHost && rt.activeRunner && currentModel) {
+    releaseCombo(rt.activeHost, rt.activeRunner, currentModel);
+  }
   const pauseMs = rateLimitPauseMs(rt.stepOutput);
   const host = rt.activeHost || '';
   const backoffKey = rateLimitBackoffKey(project, rt, phase, runner.id, currentModel);
@@ -2922,6 +2971,10 @@ function parkStepError(project, rt, phase, message, options = {}) {
   rt.active = false;
   rt.nextPhase = phase;
   releaseWorkerSlots(rt);
+  // Release the (host, runner, model) combo
+  if (rt.activeHost && rt.activeRunner && rt.activeModel) {
+    releaseCombo(rt.activeHost, rt.activeRunner, rt.activeModel);
+  }
   rt.error = message;
   appendLog(project.id, 'system', `✖ ${message}`);
   if (queueErrorRecovery(project, rt, phase, message)) return true;
@@ -3017,6 +3070,10 @@ function handleRecoverClose(project, rt, code, task, runner) {
 }
 
 function handleClose(project, rt, code, task, phase, runner) {
+  // Release the (host, runner, model) combo
+  if (rt.activeHost && rt.activeRunner && rt.activeModel) {
+    releaseCombo(rt.activeHost, rt.activeRunner, rt.activeModel);
+  }
   try {
     if (code !== 0 && runner && runner.isRateLimit && runner.isRateLimit(rt.stepOutput)) {
       const pauseMs = rateLimitPauseMs(rt.stepOutput);
@@ -3313,6 +3370,10 @@ function redactedOutputTail(output, limit = 4000) {
 // auth/billing/permission failure (isTransientKill returns false) or the bound is
 // reached. Branch and worktree are preserved on every path; no removeWorktree.
 function sprintRunFailed(project, rt, entry, message, tail, failure) {
+  // Release the (host, runner, model) combo
+  if (entry.host && entry.runnerId && entry.model) {
+    releaseCombo(entry.host, entry.runnerId, entry.model);
+  }
   entry.status = 'failed';
   entry.exitCode = entry.exitCode == null ? 1 : entry.exitCode;
   entry.endedAt = Date.now();
@@ -3483,6 +3544,10 @@ function finishSprintRun(project, rt, entry, flags) {
       return;
     }
   }
+  // Release the (host, runner, model) combo
+  if (entry.host && entry.runnerId && entry.model) {
+    releaseCombo(entry.host, entry.runnerId, entry.model);
+  }
   rt.sprintRuns = rt.sprintRuns.filter((run) => run !== entry);
   // A finished task starts the next one with a fresh provider-limit budget.
   rt.sprintRateLimitRetries = 0;
@@ -3554,6 +3619,9 @@ function startSprintRun(project, rt, entry, options = {}) {
     return false;
   }
   const model = modelsFor(project, 'implement', runner)[0] || '';
+  // Reserve the (host, runner, model) combo globally (sprint runs always on LOCAL_HOST)
+  const sprintHost = hostsLib.LOCAL_HOST;
+  reserveCombo(sprintHost, runner.id, model);
   const preamble = promptPreamble(sprintPromptBlock(entry));
   const prompt = preamble ? `${preamble}\n\n${entry.prompt}` : entry.prompt;
   let built;
@@ -3568,9 +3636,10 @@ function startSprintRun(project, rt, entry, options = {}) {
       phase: 'implement',
       task: entry.taskText,
       sessionId: '',
-      host: hostsLib.LOCAL_HOST
+      host: sprintHost
     });
   } catch (error) {
+    releaseCombo(sprintHost, runner.id, model);
     sprintRunFailed(project, rt, entry, `Sprint implement could not build a command: ${error.message}`, '');
     return false;
   }
@@ -3578,6 +3647,7 @@ function startSprintRun(project, rt, entry, options = {}) {
   try {
     child = spawn(built.command, built.args, built.options);
   } catch (error) {
+    releaseCombo(sprintHost, runner.id, model);
     sprintRunFailed(project, rt, entry, `Sprint implement could not start: ${error.message}`, '');
     return false;
   }
@@ -3586,6 +3656,7 @@ function startSprintRun(project, rt, entry, options = {}) {
   entry.status = 'running';
   entry.runnerId = runner.id;
   entry.model = model;
+  entry.host = sprintHost;
   entry.startedAt = Date.now();
   entry.exitCode = null;
   entry.output = '';
@@ -4143,18 +4214,45 @@ async function startStep(project) {
       rt.rateLimitBackoffKey = '';
     }
     if (rotating && !isFallbackRetry) {
-      const picked = rotationStore.pick(models, { host: stepHostName });
+      // Build skip set of models already active for this (host, runner)
+      const skipModels = new Set();
+      for (const combo of activeCombos) {
+        const [cHost, cRunner, cModel] = combo.split('|');
+        if (cHost === stepHostName && cRunner === runner.id) {
+          skipModels.add(cModel);
+        }
+      }
+      const picked = rotationStore.pick(models, { host: stepHostName, skipActive: skipModels });
       if (picked.waitMs > 0) {
         rt.status = 'rateLimited';
         rt.resumeAt = Date.now() + picked.waitMs;
         rt.nextPhase = phase;
-        appendLog(project.id, 'system', `All models cooling down; next ready in ${Math.ceil(picked.waitMs / 1000)}s.`);
+        appendLog(project.id, 'system', `All models cooling down or in use; next ready in ${Math.ceil(picked.waitMs / 1000)}s.`);
         emitState();
         return;
       }
       rt.modelIndex = Math.max(0, picked.index);
     } else if (rt.modelIndex >= models.length) {
       rt.modelIndex = 0;
+    }
+    // For non-rotating fallback, also skip active combos. Runners with no
+    // configured models spawn with an empty model and must not be gated here.
+    if ((!rotating || isFallbackRetry) && models.length) {
+      let modelIndex = rt.modelIndex;
+      const hostForCombo = stepHostName;
+      while (modelIndex < models.length && activeCombos.has(comboKey(hostForCombo, runner.id, models[modelIndex]))) {
+        modelIndex += 1;
+      }
+      if (modelIndex >= models.length) {
+        // All models for this runner on this host are in use; treat as cooling
+        rt.status = 'rateLimited';
+        rt.resumeAt = Date.now() + 5000;
+        rt.nextPhase = phase;
+        appendLog(project.id, 'system', `All models for ${runner.label} on ${hostForCombo} in use; retrying in 5s.`);
+        emitState();
+        return;
+      }
+      rt.modelIndex = modelIndex;
     }
     const model = models[rt.modelIndex] || '';
     let positionNote = '';
@@ -4163,6 +4261,8 @@ async function startStep(project) {
     rt.activeRunner = runner.id;
     rt.activeModel = model;
     rt.activeHost = stepHostName;
+    // Reserve the (host, runner, model) combo globally
+    reserveCombo(stepHostName, runner.id, model);
     // Persist the executed runner/model/host so the cards survive a restart,
     // and emit now so the card updates while the step starts, not only on close.
     lastRunStore.record(project.id, { runner: runner.id, model, host: stepHostName });
