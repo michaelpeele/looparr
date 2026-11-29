@@ -1617,13 +1617,15 @@ body.plan-dragging .checklist { cursor: grabbing; }
   gap: 10px;
   align-items: center;
   padding: 8px 10px;
+  font-size: 12px;
   border: 1px solid var(--border);
   border-radius: 10px;
   background: rgba(12, 19, 31, 0.6);
 }
 .build-main { display: flex; flex-direction: column; min-width: 0; }
+.build-main strong { font-size: 12px; }
 .build-command { font-family: var(--mono, ui-monospace, monospace); font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.build-state { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); }
+.build-state { font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); }
 .build-state[data-state="running"] { border-color: #2f81f7; color: #7fb6ff; }
 .build-state[data-state="succeeded"] { border-color: #2ea043; color: #56d364; }
 .build-state[data-state="failed"] { border-color: #f85149; color: #ff8b85; }

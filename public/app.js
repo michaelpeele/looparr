@@ -1972,7 +1972,6 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
   // machine that owns the projects tree). The panel is read-only apart from
   // opening a log and cancelling, which keeps the queue the source of truth.
   function buildElapsed(job) {
-    if (!job.startedAt) return '';
     const seconds = Math.max(0, Math.round((job.elapsedMs || 0) / 1000));
     return seconds < 90 ? `${seconds}s` : `${Math.round(seconds / 60)}m`;
   }
