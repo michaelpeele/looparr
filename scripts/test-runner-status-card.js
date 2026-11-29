@@ -23,12 +23,16 @@ assert.ok(
   /\.host-strip\s*\{[^}]*grid-template-columns:\s*1fr/s.test(CSS),
   'runner card spans the page'
 );
-assert.ok(/\.runner-status\s*\{[^}]*grid-template-columns:\s*repeat\(2/s.test(CSS), 'two status sections side by side');
+assert.ok(/\.runner-status\s*\{[^}]*grid-template-columns:\s*repeat\(3/s.test(CSS), 'three status sections side by side');
 
 assert.ok(APP.includes("hostRunnerStatus: $('host-runner-status')"), 'app.js binds the status container');
 assert.ok(APP.includes('function renderRunnerStatus(state)'), 'app.js renders the status sections');
 assert.ok(APP.includes('<h3 class="runner-status-title">Active</h3>'), 'Active section label');
+assert.ok(APP.includes('<h3 class="runner-status-title">Idle</h3>'), 'Idle section label');
 assert.ok(APP.includes('<h3 class="runner-status-title">Rate limited</h3>'), 'Rate limited section label');
+assert.ok(APP.includes('state.activeCombos'), 'app.js reads the in-use combos from state');
+assert.ok(APP.includes("' in-use'"), 'app.js applies the in-use class');
+assert.ok(CSS.includes('.runner-model.in-use'), 'styles.css highlights the combo in use');
 assert.ok(APP.includes('state.rotation && state.rotation.cooling'), 'model state comes from rotation cooldowns');
 assert.ok(APP.includes('state.rotation.hosts'), 'the card reads per-host cooldowns');
 assert.ok(APP.includes('rate limited`'), 'a fully limited runner is labelled rate limited');
@@ -40,6 +44,7 @@ assert.ok(APP.includes('function compareRunnerStatusRows'), 'runner rows have a 
 assert.ok(APP.includes('sort(compareRunnerStatusRows)'), 'active and limited rows are sorted');
 
 assert.ok(ENGINE.includes('rotation: rotationStore.snapshot()'), 'engine exposes cooldowns in /api/state');
+assert.ok(ENGINE.includes('activeCombos: Array.from(activeCombos)'), 'engine exposes in-use combos in /api/state');
 
 // Rotation store snapshot: only future cooldowns, pruned on read.
 const TMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'looparr-rotation-card-'));

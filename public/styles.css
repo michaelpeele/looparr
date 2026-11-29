@@ -223,7 +223,7 @@ a { color: var(--accent); }
 .host-item strong { display: block; margin-top: 4px; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .runner-status {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 14px;
   margin-top: 12px;
   min-width: 0;
@@ -255,6 +255,7 @@ a { color: var(--accent); }
 .runner-model-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .runner-model-wait { color: var(--amber); font-variant-numeric: tabular-nums; }
 .runner-model.limited { border-color: rgba(248, 113, 113, 0.4); background: rgba(248, 113, 113, 0.09); color: #fca5a5; }
+.runner-model.in-use { border-color: rgba(34, 197, 94, 0.55); background: rgba(34, 197, 94, 0.12); color: #86efac; }
 .runner-model.runner-limited { font-weight: 700; }
 .runner-status-empty { font-size: 11px; color: var(--muted); }
 .host-note { display: block; margin-top: 2px; font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

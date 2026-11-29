@@ -1641,13 +1641,14 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
       || compareTextValues(a.model, b.model);
   }
 
-  // Two sections: models ready to run, and models still cooling after a provider
-  // limit. A runner whose every configured model is cooling is itself marked
-  // rate limited instead of listing each id.
+  // Three sections: combos currently in use, models ready to run but idle, and
+  // models still cooling after a provider limit. A runner whose every configured
+  // model is cooling is itself marked rate limited instead of listing each id.
   function renderRunnerStatus(state) {
     if (!dom.hostRunnerStatus) return;
     const cooling = (state.rotation && state.rotation.cooling) || {};
     const coolingByHost = (state.rotation && state.rotation.hosts) || {};
+    const inUse = new Set(state.activeCombos || []);
     const now = Date.now();
     // A legacy unscoped cooldown applies to every host; a scoped one only to
     // the machine that earned it.
@@ -1659,6 +1660,7 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
       return until > now ? Math.ceil((until - now) / 1000) : 0;
     };
     const active = [];
+    const idle = [];
     const limited = [];
     for (const entry of runnerStatusEntries(state)) {
       const runnerName = entry.label || entry.id;
@@ -1666,7 +1668,7 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
         const hostName = hostLabelFor(host);
         const hostPrefix = `${hostName} · `;
         if (!entry.models.length) {
-          active.push({
+          idle.push({
             label: `${hostPrefix}${runnerName} · default`,
             host: hostName,
             runner: runnerName,
@@ -1688,20 +1690,25 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
           continue;
         }
         for (const item of waits) {
-          (item.wait > 0 ? limited : active).push({
+          const combo = `${host}|${entry.id}|${item.id}`;
+          const inUseCombo = item.wait === 0 && inUse.has(combo);
+          const bucket = item.wait > 0 ? limited : (inUseCombo ? active : idle);
+          bucket.push({
             label: `${hostPrefix}${runnerName} · ${item.id}`,
             host: hostName,
             runner: runnerName,
             model: item.id,
-            wait: item.wait
+            wait: item.wait,
+            inUse: inUseCombo
           });
         }
       }
     }
     active.sort(compareRunnerStatusRows);
+    idle.sort(compareRunnerStatusRows);
     limited.sort(compareRunnerStatusRows);
     const rows = (items, extraClass = '') => (items.length
-      ? items.map((item) => `<li class="runner-model ${extraClass}${item.limitedRunner ? ' runner-limited' : ''}">`
+      ? items.map((item) => `<li class="runner-model ${extraClass}${item.inUse ? ' in-use' : ''}${item.limitedRunner ? ' runner-limited' : ''}">`
         + `<span class="runner-model-name">${esc(item.label)}</span>`
         + `${item.wait > 0 ? `<span class="runner-model-wait">${item.wait}s</span>` : ''}`
         + '</li>').join('')
@@ -1710,6 +1717,10 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
       <section class="runner-status-group">
         <h3 class="runner-status-title">Active</h3>
         <ul class="runner-status-list">${rows(active)}</ul>
+      </section>
+      <section class="runner-status-group">
+        <h3 class="runner-status-title">Idle</h3>
+        <ul class="runner-status-list">${rows(idle)}</ul>
       </section>
       <section class="runner-status-group">
         <h3 class="runner-status-title">Rate limited</h3>

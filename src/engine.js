@@ -663,6 +663,9 @@ function getState() {
     authFailures: authFailures.list(),
     // Active provider cooldowns, for the dashboard Active/Rate limited split.
     rotation: rotationStore.snapshot(),
+    // Host|runner|model combos currently reserved by running steps, so the
+    // configured-runner card can highlight the combo in use.
+    activeCombos: Array.from(activeCombos),
     runners: listRunners(),
     projects: config.projects.map((project) => {
       const rt = ensureRuntime(project);
