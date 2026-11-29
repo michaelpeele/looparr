@@ -145,20 +145,8 @@
 
       <div class="main-column">
         <div class="view" data-view="home">
-          <section class="panel home-panel" id="home-combos-panel" aria-labelledby="home-combos-heading">
-            <div class="panel-heading">
-              <h2 id="home-combos-heading">Active combos</h2>
-              <span class="muted" id="home-combos-status">idle</span>
-            </div>
+          <section class="panel home-panel" id="home-combos-panel" aria-label="Active work by host">
             <div class="home-combos" id="home-combos" aria-live="polite"></div>
-          </section>
-
-          <section class="panel home-panel" id="home-usage-panel" aria-labelledby="home-usage-heading">
-            <div class="panel-heading">
-              <h2 id="home-usage-heading">Host usage</h2>
-              <span class="muted" id="home-usage-status"></span>
-            </div>
-            <div class="home-usage" id="home-usage" aria-live="polite"></div>
           </section>
 
           <section class="panel builds-panel" id="home-builds-section" aria-labelledby="home-builds-heading">
@@ -174,6 +162,10 @@
               <span class="host-label">Host status</span>
               <div class="host-health" id="home-hosts" aria-live="polite"></div>
             </div>
+          </section>
+
+          <section class="panel home-panel" id="home-usage-panel" hidden aria-label="Host usage">
+            <div class="home-usage" id="home-usage"></div>
           </section>
         </div>
 

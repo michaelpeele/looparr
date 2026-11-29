@@ -261,23 +261,85 @@ a { color: var(--accent); }
 .host-note { display: block; margin-top: 2px; font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .field-hint { display: block; font-size: 11px; color: var(--muted); line-height: 1.35; }
 
-/* Home dashboard: condensed overview reusing host-strip, runner-status, build-*,
-   and card primitives. */
+/* Home dashboard: condensed overview grouped by host. Each host block is a
+   fixed grid (host label + usage bars on top, aligned active rows below) so
+   columns stay put regardless of task length. */
 .home-panel .panel-heading { margin-bottom: 12px; }
-.home-combos { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-.home-combo {
-  display: flex;
-  align-items: center;
+.home-combos { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.home-host-group {
+  display: grid;
+  grid-template-areas:
+    "head"
+    "rows";
   gap: 10px;
-  flex-wrap: wrap;
   min-width: 0;
-  padding: 8px 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius);
+  background: rgba(14, 23, 38, 0.6);
+}
+.home-host-head {
+  grid-area: head;
+  display: grid;
+  grid-template-columns: minmax(0, 150px) minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+  min-width: 0;
+}
+.home-host-name {
+  font-size: 12px;
+  font-weight: 700;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.home-host-bars {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 6px 12px;
+  min-width: 0;
+}
+.home-host-rows { grid-area: rows; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.home-combo {
+  display: grid;
+  grid-template-columns: minmax(120px, 0.6fr) minmax(104px, 0.45fr) minmax(0, 1fr);
+  grid-template-areas: "model phase task";
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding: 6px 10px;
   border: 1px solid var(--border-soft);
   border-radius: var(--radius);
   background: rgba(14, 23, 38, 0.72);
 }
-.home-combo-name { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.home-combo-task { font-size: 12px; color: var(--muted); min-width: 0; flex: 1 1 160px; overflow-wrap: anywhere; }
+.home-combo-model {
+  grid-area: model;
+  font-weight: 600;
+  font-size: 12px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.home-combo-phase {
+  grid-area: phase;
+  font-size: 12px;
+  color: var(--text);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.home-combo-task {
+  grid-area: task;
+  font-size: 12px;
+  color: var(--muted);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .home-combo-task.muted { color: var(--muted); font-style: italic; }
 .home-usage { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; min-width: 0; }
 .home-usage-host { min-width: 0; padding: 10px 12px; border: 1px solid var(--border-soft); border-radius: var(--radius); background: rgba(14, 23, 38, 0.6); }
@@ -1194,6 +1256,15 @@ body.plan-dragging .checklist { cursor: grabbing; }
   .runner-status { grid-template-columns: 1fr; }
   .home-usage { grid-template-columns: 1fr; }
   .usage-bar-label { flex-basis: 78px; }
+  .home-host-head { grid-template-columns: 1fr; gap: 8px; }
+  .home-host-bars { grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); }
+  .home-combo {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "model phase"
+      "task task";
+    gap: 2px 12px;
+  }
   .page { padding: 18px 16px 48px; }
   .topbar { padding: 0 16px; }
   .nav-toggle { display: grid; }

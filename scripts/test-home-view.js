@@ -58,10 +58,31 @@ assert.ok(APP.includes('renderHome(app.state || {})'), 'refreshHosts refreshes t
 assert.ok(APP.includes('renderHome(state)'), 'applyState refreshes the home view');
 assert.ok(APP.includes("project.currentTask"), 'combos show the current task');
 
+// The home view is active-only: only running projects that hold a slot appear;
+// idle and awaiting-slot projects are excluded.
+assert.ok(APP.includes("project.status === 'running'"), 'home lists only running projects');
+assert.ok(APP.includes('project.awaitingSlot !== true'), 'home excludes awaiting-slot projects');
+
+// Projects are grouped by host and each row shows model/phase/task in fixed
+// columns rather than a ragged flex row.
+assert.ok(APP.includes('home-host-group'), 'home groups active rows by host');
+assert.ok(APP.includes('home-host-bars'), 'each host block renders its usage bars');
+assert.ok(APP.includes('home-combo-model'), 'rows show the model in use');
+assert.ok(APP.includes('home-combo-phase'), 'rows show the phase');
+assert.ok(APP.includes('project.nextPhase'), 'phase comes from nextPhase');
+assert.ok(APP.includes("STATUS[phaseKey]"), 'phase maps through the STATUS table');
+assert.ok(APP.includes("project.activeModel || 'idle'"), 'model falls back to idle');
+
 // Usage-bar styles exist and degrade for unknown values.
 assert.ok(CSS.includes('.usage-bar {'), 'styles.css defines the usage bar');
 assert.ok(CSS.includes('.usage-bar.unknown'), 'styles.css styles the unknown state');
 assert.ok(CSS.includes('.home-usage {'), 'styles.css lays out the usage grid');
 assert.ok(/\.home-usage\s*\{[^}]*minmax\(220px/s.test(CSS), 'usage grid wraps responsively');
+
+// Rows align in a fixed grid (no flex-wrap) so columns stay put regardless of
+// task length, and long text truncates instead of reflowing.
+assert.ok(CSS.includes('.home-combo {'), 'styles.css defines the aligned row');
+assert.ok(/\.home-combo\s*\{[^}]*grid-template-areas/s.test(CSS), 'row uses named grid areas');
+assert.ok(/\.home-host-group\s*\{[^}]*grid-template-areas/s.test(CSS), 'host block uses named grid areas');
 
 console.log('home view: default landing, house icon, combos, usage bars, build queue, and host status verified.');

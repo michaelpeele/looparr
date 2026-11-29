@@ -1879,45 +1879,59 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
   function renderHome(state) {
     if (dom.homeCombos) {
       const projects = (state && state.projects) || [];
+      // Only work actually in flight: running and holding a worker slot.
+      // Idle projects and projects parked awaiting a slot never appear here.
       const active = projects.filter((project) => project.status === 'running'
-        || project.activeRunner || project.activeHost || project.currentTask);
+        && project.awaitingSlot !== true);
       if (!active.length) {
         dom.homeCombos.innerHTML = '<p class="muted">No active combos. Start a project to see it here.</p>';
       } else {
-        dom.homeCombos.innerHTML = active.map((project) => {
-          const host = project.activeHost || project.effectiveHost || '';
-          const combo = [host ? hostLabelFor(host) : '', project.activeRunner || '', project.activeModel || '']
-            .filter(Boolean).join(' · ') || 'idle';
-          const task = project.currentTask
-            ? `<span class="home-combo-task">${esc(project.currentTask)}</span>`
-            : '<span class="home-combo-task muted">no current task</span>';
-          return `<div class="home-combo">`
-            + `<span class="home-combo-name">${esc(project.name || project.id)}</span>`
-            + `<span class="runner-model in-use">${esc(combo)}</span>`
-            + task
+        // Group the active projects by the host doing the work so each host
+        // renders one condensed block with its own usage bars and aligned rows.
+        const groups = new Map();
+        for (const project of active) {
+          const key = project.activeHost || project.effectiveHost || 'local';
+          if (!groups.has(key)) groups.set(key, []);
+          groups.get(key).push(project);
+        }
+        const hostMap = new Map((app.hosts || []).map((host) => [host.name, host]));
+        dom.homeCombos.innerHTML = [...groups.entries()].map(([hostKey, hostProjects]) => {
+          const host = hostMap.get(hostKey) || {};
+          const health = host.health || {};
+          const hostLabel = hostLabelFor(hostKey);
+          const rows = hostProjects.map((project) => {
+            // Model in use, or the literal "idle" when no model is attached.
+            const model = project.activeModel || 'idle';
+            // During a running step nextPhase holds the phase being worked.
+            const phaseKey = project.nextPhase || '';
+            const phase = STATUS[phaseKey] ? STATUS[phaseKey][0] : (phaseKey || 'idle');
+            const task = project.currentTask
+              ? `<span class="home-combo-task">${esc(project.currentTask)}</span>`
+              : '<span class="home-combo-task muted">no current task</span>';
+            return `<div class="home-combo">`
+              + `<span class="home-combo-model" title="${esc(model)}">${esc(model)}</span>`
+              + `<span class="home-combo-phase">${esc(phase)}</span>`
+              + task
+              + '</div>';
+          }).join('');
+          return `<div class="home-host-group">`
+            + `<div class="home-host-head">`
+            + `<span class="home-host-name" title="${esc(hostLabel)}">${esc(hostLabel)}</span>`
+            + `<div class="home-host-bars">`
+            + usageBar('temp', health.temp)
+            + usageBar('cpu', health.cpu)
+            + usageBar('mem', health.mem)
+            + usageBar('swap', health.swap)
+            + usageBar('drive', health.drive)
+            + '</div>'
+            + '</div>'
+            + `<div class="home-host-rows">${rows}</div>`
             + '</div>';
         }).join('');
       }
       if (dom.homeCombosStatus) {
         dom.homeCombosStatus.textContent = active.length ? `${active.length} active` : 'idle';
       }
-    }
-    if (dom.homeUsage) {
-      const hosts = app.hosts || [];
-      dom.homeUsage.innerHTML = hosts.length
-        ? hosts.map((host) => {
-          const h = host.health || {};
-          return `<div class="home-usage-host">`
-            + `<span class="home-usage-name">${esc(host.label || host.name)}</span>`
-            + `<div class="home-usage-bars">`
-            + usageBar('temp', h.temp)
-            + usageBar('cpu', h.cpu)
-            + usageBar('mem', h.mem)
-            + usageBar('swap', h.swap)
-            + usageBar('drive', h.drive)
-            + '</div></div>';
-        }).join('')
-        : '<p class="muted">No hosts configured.</p>';
     }
     renderHomeBuilds();
     if (dom.homeHosts) {
