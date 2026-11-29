@@ -261,6 +261,35 @@ a { color: var(--accent); }
 .host-note { display: block; margin-top: 2px; font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .field-hint { display: block; font-size: 11px; color: var(--muted); line-height: 1.35; }
 
+/* Home dashboard: condensed overview reusing host-strip, runner-status, build-*,
+   and card primitives. */
+.home-panel .panel-heading { margin-bottom: 12px; }
+.home-combos { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.home-combo {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius);
+  background: rgba(14, 23, 38, 0.72);
+}
+.home-combo-name { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.home-combo-task { font-size: 12px; color: var(--muted); min-width: 0; flex: 1 1 160px; overflow-wrap: anywhere; }
+.home-combo-task.muted { color: var(--muted); font-style: italic; }
+.home-usage { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; min-width: 0; }
+.home-usage-host { min-width: 0; padding: 10px 12px; border: 1px solid var(--border-soft); border-radius: var(--radius); background: rgba(14, 23, 38, 0.6); }
+.home-usage-name { display: block; font-size: 12px; font-weight: 600; margin-bottom: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.home-usage-bars { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.usage-bar { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 11px; color: var(--muted); }
+.usage-bar-label { flex: 0 0 92px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.usage-bar-track { position: relative; flex: 1 1 auto; height: 8px; min-width: 0; border-radius: 999px; background: rgba(12, 19, 31, 0.8); overflow: hidden; }
+.usage-bar-fill { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, #22d3ee, #2f81f7); transition: width 0.3s ease; }
+.usage-bar.unknown .usage-bar-label { color: var(--muted); font-style: italic; }
+.usage-bar.unknown .usage-bar-track { background: repeating-linear-gradient(45deg, rgba(148, 163, 184, 0.18) 0 6px, transparent 6px 12px); }
+
 .page {
   width: min(1440px, 100%);
   margin: 0 auto;
@@ -1163,6 +1192,8 @@ body.plan-dragging .checklist { cursor: grabbing; }
 @media (max-width: 900px) {
   .host-strip { grid-template-columns: 1fr; }
   .runner-status { grid-template-columns: 1fr; }
+  .home-usage { grid-template-columns: 1fr; }
+  .usage-bar-label { flex-basis: 78px; }
   .page { padding: 18px 16px 48px; }
   .topbar { padding: 0 16px; }
   .nav-toggle { display: grid; }

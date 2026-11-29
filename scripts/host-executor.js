@@ -311,7 +311,7 @@ function localRunnerAvailable(bin) {
 // runs `--version`: freebuff downloads ~49 MB on that flag, and a health poll
 // must stay read-only.
 function parseRemoteHealth(out) {
-  const health = { mount: '', runners: {}, load: '' };
+  const health = { mount: '', runners: {}, load: '', cpu: '', mem: '', swap: '', drive: '', temp: '' };
   for (const rawLine of String(out).split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line) continue;
@@ -321,9 +321,28 @@ function parseRemoteHealth(out) {
     const value = line.slice(index + 1).trim();
     if (key === 'mount') health.mount = value;
     else if (key === 'load') health.load = value;
+    else if (key === 'cpu') health.cpu = value;
+    else if (key === 'mem') health.mem = value;
+    else if (key === 'swap') health.swap = value;
+    else if (key === 'drive') health.drive = value;
+    else if (key === 'temp') health.temp = value;
     else if (hostsLib.RUNNERS.includes(key)) health.runners[key] = value && value !== 'none' ? value : '';
   }
   return health;
+}
+
+// Read-only usage stats (percent 0-100, or "unknown"). Fast enough for the
+// health poll's 14s budget and safe on minimal Pi hosts: every command degrades
+// to "unknown" when its tool or /proc entry is missing. Never mutating.
+function statsProbeLines(root) {
+  const q = shellQuote(root || projectsRoot);
+  return [
+    `printf 'cpu='; set -- $(head -n1 /proc/stat); t1=0; for v in $2 $3 $4 $5 $6 $7 $8; do t1=$((t1+v)); done; i1=$5; sleep 0.2; set -- $(head -n1 /proc/stat); t2=0; for v in $2 $3 $4 $5 $6 $7 $8; do t2=$((t2+v)); done; i2=$5; if [ "$t2" -gt "$t1" ]; then echo $((100*(1-(i2-i1)/(t2-t1)))); else echo unknown; fi`,
+    `printf 'mem='; awk '/^MemTotal/{t=$2}/^MemAvailable/{a=$2;f=1}END{if(t>0&&f)printf "%d\\n",100*(1-a/t);else print "unknown"}' /proc/meminfo`,
+    `printf 'swap='; awk '/^SwapTotal/{t=$2}/^SwapFree/{f=$2}END{if(t>0)printf "%d\\n",100*(1-f/t);else print "unknown"}' /proc/meminfo`,
+    `printf 'drive='; df -P -- ${q} 2>/dev/null | awk 'NR==2{gsub(/%/,"");print $5;f=1}END{if(!f)print "unknown"}'`,
+    `printf 'temp='; t=$(cat /sys/class/thermal/thermal_zone*/temp 2>/dev/null | head -n1); if [ -n "$t" ]; then echo $((t/1000)); else printf 'unknown\\n'; fi`
+  ].join('\n');
 }
 
 let healthCache = { at: 0, value: null };
@@ -336,7 +355,16 @@ async function probeHost(host) {
       kilo: localRunnerAvailable(kiloBin) ? kiloBin : '',
       vibe: localRunnerAvailable(vibeBin) ? vibeBin : ''
     };
-    return { ok: true, checkedAt, detail: 'local', mount: 'ok', runners };
+    let stats = {};
+    try {
+      const local = spawnSync('sh', ['-c', statsProbeLines(projectsRoot)], { timeout: 4000, encoding: 'utf8' });
+      stats = parseRemoteHealth(local.stdout || '');
+    } catch { stats = {}; }
+    return {
+      ok: true, checkedAt, detail: 'local', mount: 'ok', runners,
+      cpu: stats.cpu || 'unknown', mem: stats.mem || 'unknown', swap: stats.swap || 'unknown',
+      drive: stats.drive || 'unknown', temp: stats.temp || 'unknown'
+    };
   }
   if (!hostsLib.isUsableHost(host)) {
     return { ok: false, checkedAt, detail: 'host is missing address, user, or projectsRoot', mount: '', runners: {} };
@@ -344,7 +372,8 @@ async function probeHost(host) {
   const probe = [
     `printf 'mount='; if mountpoint -q -- ${shellQuote(host.projectsRoot)}; then printf 'ok\\n'; else printf 'missing\\n'; fi`,
     'for b in opencode kilo vibe; do printf "%s=" "$b"; command -v "$b" || printf none; printf "\\n"; done',
-    'printf "load="; cut -d" " -f1 /proc/loadavg'
+    'printf "load="; cut -d" " -f1 /proc/loadavg',
+    statsProbeLines(host.projectsRoot)
   ].join('\n');
   // Two short connects: the link to the Pi drops the first SYN often, and a
   // health poll must stay fast enough for the UI's 15s relay timeout.
@@ -364,6 +393,11 @@ async function probeHost(host) {
       : (available.length ? `ssh ok · load ${health.load || '?'}` : 'no CLI found on host'),
     mount: health.mount,
     load: health.load,
+    cpu: health.cpu || 'unknown',
+    mem: health.mem || 'unknown',
+    swap: health.swap || 'unknown',
+    drive: health.drive || 'unknown',
+    temp: health.temp || 'unknown',
     runners: health.runners
   };
 }

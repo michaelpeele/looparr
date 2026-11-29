@@ -117,7 +117,14 @@
     <div class="app-shell">
       <aside class="sidebar" id="sidebar" aria-label="Dashboard navigation">
         <nav class="side-nav" id="sidebar-nav">
-          <button class="side-link side-icon-link active" type="button" data-view="projects" title="Projects" aria-label="Projects" aria-current="page">
+          <button class="side-link side-icon-link active" type="button" data-view="home" title="Home" aria-label="Home" aria-current="page">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <path d="M3 11.5 12 4l9 7.5"/>
+              <path d="M5.5 10.5V20h13v-9.5"/>
+              <path d="M9.5 20v-5h5v5"/>
+            </svg>
+          </button>
+          <button class="side-link side-icon-link" type="button" data-view="projects" title="Projects" aria-label="Projects">
             <span class="side-emoji" aria-hidden="true">📚</span>
           </button>
           <button class="side-link side-icon-link" type="button" data-view="settings" title="Settings" aria-label="Settings">
@@ -137,7 +144,40 @@
       </aside>
 
       <div class="main-column">
-        <div class="view" data-view="projects">
+        <div class="view" data-view="home">
+          <section class="panel home-panel" id="home-combos-panel" aria-labelledby="home-combos-heading">
+            <div class="panel-heading">
+              <h2 id="home-combos-heading">Active combos</h2>
+              <span class="muted" id="home-combos-status">idle</span>
+            </div>
+            <div class="home-combos" id="home-combos" aria-live="polite"></div>
+          </section>
+
+          <section class="panel home-panel" id="home-usage-panel" aria-labelledby="home-usage-heading">
+            <div class="panel-heading">
+              <h2 id="home-usage-heading">Host usage</h2>
+              <span class="muted" id="home-usage-status"></span>
+            </div>
+            <div class="home-usage" id="home-usage" aria-live="polite"></div>
+          </section>
+
+          <section class="panel builds-panel" id="home-builds-section" aria-labelledby="home-builds-heading">
+            <div class="panel-heading">
+              <h2 id="home-builds-heading">Build queue</h2>
+              <span class="muted" id="home-builds-status">idle</span>
+            </div>
+            <div class="build-list" id="home-builds-list" aria-live="polite"></div>
+          </section>
+
+          <section class="host-strip" id="home-hosts-section" aria-label="Host status">
+            <div class="host-item">
+              <span class="host-label">Host status</span>
+              <div class="host-health" id="home-hosts" aria-live="polite"></div>
+            </div>
+          </section>
+        </div>
+
+        <div class="view" data-view="projects" hidden>
         <section class="projects-section" id="projects-section" aria-label="Projects">
           <section class="auth-card" id="auth-card" aria-label="Client sign-in required" hidden></section>
           <div class="project-grid" id="project-grid"></div>

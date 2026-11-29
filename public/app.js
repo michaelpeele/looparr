@@ -54,6 +54,13 @@
     hostActive: $('host-active'),
     hostActiveDetail: $('host-active-detail'),
     hostHealth: $('host-health'),
+    homeCombos: $('home-combos'),
+    homeCombosStatus: $('home-combos-status'),
+    homeUsage: $('home-usage'),
+    homeUsageStatus: $('home-usage-status'),
+    homeBuildsList: $('home-builds-list'),
+    homeBuildsStatus: $('home-builds-status'),
+    homeHosts: $('home-hosts'),
     host: $('host'),
     projectHost: $('project-host'),
     drawerHost: $('drawer-host'),
@@ -1206,7 +1213,7 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
     dom.navToggle.querySelector('span').textContent = open ? '✕' : '☰';
   }
 
-  const VIEWS = ['projects', 'settings', 'add'];
+  const VIEWS = ['home', 'projects', 'settings', 'add'];
 
   function showView(view) {
     if (!VIEWS.includes(view)) view = 'projects';
@@ -1822,6 +1829,112 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
     }
   }
 
+  // Home is the condensed overview: active combos and their task, per-host usage
+  // bars, plus the build queue and host status mirrored from the Projects page.
+  // It reuses app.hosts and app.builds (the last refresh payloads) so it never
+  // starts its own pollers.
+  function usageBar(label, value) {
+    const raw = value === undefined || value === null || value === '' ? 'unknown' : String(value);
+    const known = raw !== 'unknown' && Number.isFinite(Number(raw));
+    const pct = known ? Math.max(0, Math.min(100, Number(raw))) : 0;
+    const cls = known ? 'usage-bar' : 'usage-bar unknown';
+    const text = known ? `${label} ${Math.round(pct)}%` : `${label} unknown`;
+    return `<div class="${cls}">`
+      + `<span class="usage-bar-label">${esc(text)}</span>`
+      + `<span class="usage-bar-track"><span class="usage-bar-fill" style="width:${known ? pct : 0}%"></span></span>`
+      + '</div>';
+  }
+
+  function renderHomeBuilds() {
+    if (!dom.homeBuildsList) return;
+    const data = app.builds || {};
+    const jobs = Array.isArray(data.jobs) ? data.jobs : [];
+    const running = data.running;
+    const queued = Number.isInteger(data.queued) ? data.queued : 0;
+    if (dom.homeBuildsStatus) {
+      const parts = [running ? `building ${running.project || running.id}` : 'idle'];
+      if (queued) parts.push(`${queued} queued`);
+      dom.homeBuildsStatus.textContent = parts.join(' · ');
+    }
+    const visible = jobs.filter((job) => job.status === 'queued' || job.status === 'running');
+    if (!visible.length) {
+      dom.homeBuildsList.innerHTML = '<p class="muted">Nothing queued or running.</p>';
+      return;
+    }
+    dom.homeBuildsList.innerHTML = visible.slice(0, BUILD_VIEW_LIMIT).map((job) => {
+      const memory = job.waitingForMemoryMb ? ` · waiting for memory (${job.waitingForMemoryMb} MB)` : '';
+      return [
+        `<div class="build-row" data-status="${esc(job.status)}">`,
+        '<div class="build-main">',
+        `<strong>${esc(job.project || job.id)}</strong>`,
+        `<span class="build-command">${esc(job.command || '')}</span>`,
+        '</div>',
+        `<span class="build-state" data-state="${esc(job.status)}">${esc(job.status)}</span>`,
+        `<span class="build-meta muted">${esc(buildElapsed(job))}${esc(memory)}</span>`,
+        '</div>'
+      ].join('');
+    }).join('');
+  }
+
+  function renderHome(state) {
+    if (dom.homeCombos) {
+      const projects = (state && state.projects) || [];
+      const active = projects.filter((project) => project.status === 'running'
+        || project.activeRunner || project.activeHost || project.currentTask);
+      if (!active.length) {
+        dom.homeCombos.innerHTML = '<p class="muted">No active combos. Start a project to see it here.</p>';
+      } else {
+        dom.homeCombos.innerHTML = active.map((project) => {
+          const host = project.activeHost || project.effectiveHost || '';
+          const combo = [host ? hostLabelFor(host) : '', project.activeRunner || '', project.activeModel || '']
+            .filter(Boolean).join(' · ') || 'idle';
+          const task = project.currentTask
+            ? `<span class="home-combo-task">${esc(project.currentTask)}</span>`
+            : '<span class="home-combo-task muted">no current task</span>';
+          return `<div class="home-combo">`
+            + `<span class="home-combo-name">${esc(project.name || project.id)}</span>`
+            + `<span class="runner-model in-use">${esc(combo)}</span>`
+            + task
+            + '</div>';
+        }).join('');
+      }
+      if (dom.homeCombosStatus) {
+        dom.homeCombosStatus.textContent = active.length ? `${active.length} active` : 'idle';
+      }
+    }
+    if (dom.homeUsage) {
+      const hosts = app.hosts || [];
+      dom.homeUsage.innerHTML = hosts.length
+        ? hosts.map((host) => {
+          const h = host.health || {};
+          return `<div class="home-usage-host">`
+            + `<span class="home-usage-name">${esc(host.label || host.name)}</span>`
+            + `<div class="home-usage-bars">`
+            + usageBar('temp', h.temp)
+            + usageBar('cpu', h.cpu)
+            + usageBar('mem', h.mem)
+            + usageBar('swap', h.swap)
+            + usageBar('drive', h.drive)
+            + '</div></div>';
+        }).join('')
+        : '<p class="muted">No hosts configured.</p>';
+    }
+    renderHomeBuilds();
+    if (dom.homeHosts) {
+      const hosts = app.hosts || [];
+      const html = hosts.map((host) => {
+        const status = host.health && host.health.ok === true
+          ? 'ok'
+          : host.health && host.health.ok === false ? 'down' : 'unknown';
+        return `<span class="runner-model host-${status}">${esc(host.label || host.name)} · ${esc(status)}</span>`;
+      }).join('') || '<span class="runner-status-empty">No hosts configured</span>';
+      if (dom.homeHosts.dataset.markup !== html) {
+        dom.homeHosts.dataset.markup = html;
+        dom.homeHosts.innerHTML = html;
+      }
+    }
+  }
+
   async function refreshHosts(force = false) {
     if (!force && Date.now() - app.hostsAt < 20000) return;
     app.hostsAt = Date.now();
@@ -1834,6 +1947,7 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
       fillHostSelect(dom.drawerHost, readHostSelect(dom.drawerHost), 'Inherit global hosts');
       renderHostStrip();
       renderRunnerStatus(app.state || {});
+      renderHome(app.state || {});
       // Host labels arrive after the first state render; refresh the cards so a
       // card never keeps a raw host name where the label belongs.
       if (app.state) renderCards(app.state.projects || []);
@@ -1940,7 +2054,11 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
 
   function refreshBuilds() {
     if (!dom.buildsList) return Promise.resolve();
-    return api('/api/builds').then(renderBuilds).catch((error) => {
+    return api('/api/builds').then((payload) => {
+      app.builds = payload;
+      renderBuilds(payload);
+      renderHomeBuilds();
+    }).catch((error) => {
       if (dom.buildsStatus) dom.buildsStatus.textContent = error.message || 'build queue unavailable';
     });
   }
@@ -2040,6 +2158,7 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
     }
     renderRunnerStatus(state);
     renderHostStrip();
+    renderHome(state);
     const projects = state.projects || [];
     const setupCount = projects.filter(isPlanSetup).length;
     if (dom.settingsBadge) {
@@ -5467,7 +5586,7 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
   renderAuthCard();
   bindReleaseControl();
   void loadRelease();
-  showView('projects');
+  showView('home');
   loadEnvSettings();
   loadState();
   connect();
