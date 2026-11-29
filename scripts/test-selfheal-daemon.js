@@ -48,6 +48,8 @@ fs.writeFileSync(process.env.DAEMON_ENV_FILE, JSON.stringify({
   PORT: process.env.PORT,
   CONFIG_PATH: process.env.CONFIG_PATH,
   LOOPARR_PROJECTS_ROOT: process.env.LOOPARR_PROJECTS_ROOT,
+  LOOPARR_EXECUTOR_URL: process.env.LOOPARR_EXECUTOR_URL || null,
+  LOOPARR_EXECUTOR_TOKEN: process.env.LOOPARR_EXECUTOR_TOKEN || null,
   cwd: process.cwd()
 }, null, 2));
 http.createServer((req, res) => {
@@ -128,7 +130,10 @@ async function waitForStatusFile() {
 }
 
 function testStartStatusStop() {
-  const first = run(['start']);
+  const first = run(['start'], {
+    LOOPARR_EXECUTOR_URL: 'http://127.0.0.1:4187',
+    LOOPARR_EXECUTOR_TOKEN: 'inherited-token'
+  });
   assertEqual(first.status, 0, `start exits 0\n${first.output}`);
 
   const env = JSON.parse(fs.readFileSync(ENV_FILE, 'utf8'));
@@ -146,6 +151,8 @@ function testStartStatusStop() {
   assert.notEqual(env.CONFIG_PATH, ARMED_CONFIG, 'standby never writes the arming config');
   assertEqual(env.cwd, REPO_ROOT, 'standby runs from the checkout');
   assertEqual(env.LOOPARR_PROJECTS_ROOT, PROJECTS_ROOT, 'projects root passes through');
+  assertEqual(env.LOOPARR_EXECUTOR_URL, null, 'standby drops inherited executor URL');
+  assertEqual(env.LOOPARR_EXECUTOR_TOKEN, null, 'standby drops inherited executor token');
 
   const copied = JSON.parse(fs.readFileSync(DAEMON_CONFIG, 'utf8'));
   assertEqual(copied.settings.selfHealing, true, 'arming setting is copied into the standby config');
