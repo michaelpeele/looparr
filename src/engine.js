@@ -67,6 +67,32 @@ function releaseCombo(host, runner, model) {
   if (!host || !runner || !model) return;
   activeCombos.delete(comboKey(host, runner, model));
 }
+
+// Only one run may own a host at a time. Combo uniqueness stays separate so
+// different hosts can still use the same runner and model.
+const activeHosts = new Set();
+
+function getActiveHosts() {
+  return activeHosts;
+}
+
+function reserveHost(host) {
+  if (!host) return false;
+  if (activeHosts.has(host)) return false;
+  activeHosts.add(host);
+  return true;
+}
+
+function releaseHost(host) {
+  if (!host) return;
+  activeHosts.delete(host);
+}
+
+function releaseReservedHost(rt) {
+  if (!rt || !rt.reservedHost) return;
+  releaseHost(rt.reservedHost);
+  rt.reservedHost = '';
+}
 // One healer round per unique error, persisted across restarts so a standby
 // restart cannot replay the same foreign checkpoint. The cooldown is persisted
 // with it so a restart cannot start a second round immediately.
@@ -207,6 +233,7 @@ function ensureRuntime(project) {
       activeRunner: '',
       activeModel: '',
       activeHost: '',
+      reservedHost: '',
       hostIndex: 0,
       hostCandidates: [],
       runnerCandidates: [],
@@ -397,10 +424,21 @@ function pickHost(project) {
     .map((name) => configHosts.hosts[name])
     .filter((host) => host && hostsLib.isUsableHost(host));
   const list = (configured.length ? configured : []).map((host) => host.name);
-  if (!list.length) return { name: hostsLib.LOCAL_HOST, index: 0, list: [hostsLib.LOCAL_HOST] };
+  if (!list.length) {
+    const host = hostsLib.LOCAL_HOST;
+    if (!reserveHost(host)) return { name: '', index: 0, list: [host], waitMs: 5000, reserved: false };
+    return { name: host, index: 0, list: [host], waitMs: 0, reserved: true };
+  }
   const start = rotationStore.getCursor(list);
-  const index = ((start % list.length) + list.length) % list.length;
-  return { name: list[index], index, list };
+  for (let offset = 0; offset < list.length; offset += 1) {
+    const index = (start + offset) % list.length;
+    const name = list[index];
+    if (activeHosts.has(name)) continue;
+    if (!reserveHost(name)) continue;
+    rotationStore.setCursor(list, index + 1);
+    return { name, index, list, waitMs: 0, reserved: true };
+  }
+  return { name: '', index: start, list, waitMs: 5000, reserved: false };
 }
 
 // Every usable configured host, in configured order. A step treats all of them
@@ -427,15 +465,21 @@ function runnersForHost(project, hostName) {
 // sprint steps stay local because their git worktrees are engine-owned.
 function selectStepHost(project, rt) {
   if (paseoTransport.isEnabled(config.settings)) {
-    rt.activeHost = hostsLib.LOCAL_HOST;
+    const host = hostsLib.LOCAL_HOST;
+    const reserved = reserveHost(host);
+    rt.activeHost = reserved ? host : '';
+    rt.reservedHost = reserved ? host : '';
     rt.hostIndex = 0;
-    rt.hostCandidates = [hostsLib.LOCAL_HOST];
-    return hostsLib.LOCAL_HOST;
+    rt.hostCandidates = [host];
+    rt.hostWaitMs = reserved ? 0 : 5000;
+    return rt.activeHost;
   }
   const picked = pickHost(project);
   rt.activeHost = picked.name;
+  rt.reservedHost = picked.reserved ? picked.name : '';
   rt.hostIndex = picked.index;
   rt.hostCandidates = picked.list;
+  rt.hostWaitMs = picked.waitMs || 0;
   return picked.name;
 }
 
@@ -498,20 +542,21 @@ function pickHostRunner(project, phase) {
   for (let offset = 0; offset < hostList.length; offset += 1) {
     const hostIndex = (start + offset) % hostList.length;
     const host = hostList[hostIndex];
+    if (activeHosts.has(host)) continue;
     const runnerList = runnersForHost(project, host);
     const pick = pickRunner(project, phase, runnerList, host);
-    const candidate = { host, hostIndex, hostList, runnerList, ...pick };
-    if (!pick.authBlocked && pick.waitMs === 0) return candidate;
+    const candidate = { host, hostIndex, hostList, runnerList, ...pick, reserved: false };
+    if (!pick.authBlocked && pick.waitMs === 0) {
+      if (!reserveHost(host)) continue;
+      rotationStore.setCursor(hostList, hostIndex + 1);
+      return { ...candidate, waitMs: 0, reserved: true };
+    }
     if (pick.authBlocked) blocked = blocked || candidate;
     else if (!cooling || pick.waitMs < cooling.waitMs) cooling = candidate;
   }
   if (cooling) return cooling;
   if (blocked) return blocked;
-  const fallbackRunners = runnersForHost(project, hostList[start]);
-  return {
-    host: hostList[start], hostIndex: start, hostList, runnerList: fallbackRunners,
-    id: fallbackRunners[0], index: 0, waitMs: 0
-  };
+  return { host: '', hostIndex: start, hostList, runnerList: [], id: '', index: 0, waitMs: 5000, reserved: false };
 }
 
 // Check if a host has any available (host, runner, model) combo
@@ -536,7 +581,7 @@ function hostHasFreeCombo(project, phase, host) {
 // over after a short queue hop instead of waiting out the provider window.
 function otherHostReady(project, phase, currentHost) {
   return stepHostNames(project).some((host) => {
-    if (host === currentHost) return false;
+    if (host === currentHost || activeHosts.has(host)) return false;
     const pick = pickRunner(project, phase, runnersForHost(project, host), host);
     return !pick.authBlocked && pick.waitMs === 0;
   });
@@ -557,22 +602,13 @@ function effectiveRotation(project, modelField = 'model') {
 }
 
 function advanceRotationCursor(project, rt, phase, runner) {
-  const field = configStore.modelFieldForPhase(phase);
-  const models = runner ? modelsFor(project, phase, runner) : effectiveModelList(project, phase);
-  if (configStore.resolveRotation(project, config.settings, field) && models.length > 1) {
-    rotationStore.advance(models, Math.min(Math.max(rt.modelIndex, 0), models.length - 1));
-  }
+  // Models and hosts advance when reserved, so failures and fast successes both
+  // move through the list. Only the runner cursor still advances after success.
   const runnerList = rt.runnerCandidates && rt.runnerCandidates.length
     ? rt.runnerCandidates
     : effectiveRunnerList(project);
   if (runnerList.length > 1 && effectiveRunnerRotation(project)) {
     rotationStore.advance(runnerList, Math.max(rt.runnerIndex || 0, 0));
-  }
-  // Hosts cycle on their own cursor so every configured machine gets steps even
-  // without runner rotation.
-  const hostCandidates = rt.hostCandidates || [];
-  if (hostCandidates.length > 1) {
-    rotationStore.advance(hostCandidates, Math.max(rt.hostIndex || 0, 0));
   }
 }
 
@@ -2342,8 +2378,10 @@ function stop(id) {
   // Stop cancels the child before its close handler runs, so release the
   // reserved combo here or it stays blocked for the rest of this process.
   releaseCombo(rt.activeHost, rt.activeRunner, rt.activeModel);
+  releaseReservedHost(rt);
   for (const run of rt.sprintRuns) {
     releaseCombo(run.host, run.runnerId, run.model);
+    releaseHost(run.host);
   }
   if (rt.paseoAgentId) {
     paseoTransport.stopAgent(rt.paseoAgentId).catch(() => {});
@@ -2687,6 +2725,8 @@ function tryNextCandidate(project, rt, runner, phase, code) {
   const shouldBackoff = isRate && rt.rateLimitBackoffKey !== backoffKey;
   if (isRate && currentModel) rotationStore.markCooling(currentModel, Date.now() + pauseMs, host);
   const failover = (message) => {
+    // A paused retry does not own the host; let another step reserve it.
+    releaseReservedHost(rt);
     if (shouldBackoff) {
       rt.rateLimitBackoffKey = backoffKey;
       return pauseForRateLimitFailover(project, rt, phase, pauseMs, message);
@@ -2707,6 +2747,7 @@ function tryNextCandidate(project, rt, runner, phase, code) {
       continue;
     }
     rt.modelIndex = index;
+    rotationStore.setCursorFor(models, host, index + 1);
     return failover(
       `Model failure on ${currentModel || defaultModelLabel(runner)}; retrying with ${id || defaultModelLabel(runner)}.`
     );
@@ -2975,6 +3016,7 @@ function parkStepError(project, rt, phase, message, options = {}) {
   if (rt.activeHost && rt.activeRunner && rt.activeModel) {
     releaseCombo(rt.activeHost, rt.activeRunner, rt.activeModel);
   }
+  releaseReservedHost(rt);
   rt.error = message;
   appendLog(project.id, 'system', `✖ ${message}`);
   if (queueErrorRecovery(project, rt, phase, message)) return true;
@@ -3074,6 +3116,7 @@ function handleClose(project, rt, code, task, phase, runner) {
   if (rt.activeHost && rt.activeRunner && rt.activeModel) {
     releaseCombo(rt.activeHost, rt.activeRunner, rt.activeModel);
   }
+  releaseReservedHost(rt);
   try {
     if (code !== 0 && runner && runner.isRateLimit && runner.isRateLimit(rt.stepOutput)) {
       const pauseMs = rateLimitPauseMs(rt.stepOutput);
@@ -3374,6 +3417,7 @@ function sprintRunFailed(project, rt, entry, message, tail, failure) {
   if (entry.host && entry.runnerId && entry.model) {
     releaseCombo(entry.host, entry.runnerId, entry.model);
   }
+  releaseHost(entry.host);
   entry.status = 'failed';
   entry.exitCode = entry.exitCode == null ? 1 : entry.exitCode;
   entry.endedAt = Date.now();
@@ -3454,6 +3498,11 @@ function sprintRateLimit(project, rt, entry, runner) {
   entry.endedAt = Date.now();
   if (entry.exitCode == null) entry.exitCode = 1;
   const pauseMs = rateLimitPauseMs(output);
+  // The requeued retry gets a fresh host and combo reservation.
+  if (entry.host && entry.runnerId && entry.model) {
+    releaseCombo(entry.host, entry.runnerId, entry.model);
+  }
+  releaseHost(entry.host);
   if (attempts < SPRINT_RATE_LIMIT_RETRY_LIMIT && entry.taskIndex != null) {
     rt.sprintRateLimitRetries = attempts + 1;
     rt.error = '';
@@ -3544,10 +3593,11 @@ function finishSprintRun(project, rt, entry, flags) {
       return;
     }
   }
-  // Release the (host, runner, model) combo
+  // Release the (host, runner, model) combo and host reservation.
   if (entry.host && entry.runnerId && entry.model) {
     releaseCombo(entry.host, entry.runnerId, entry.model);
   }
+  releaseHost(entry.host);
   rt.sprintRuns = rt.sprintRuns.filter((run) => run !== entry);
   // A finished task starts the next one with a fresh provider-limit budget.
   rt.sprintRateLimitRetries = 0;
@@ -3564,6 +3614,40 @@ function finishSprintRun(project, rt, entry, flags) {
 
 function startSprintRun(project, rt, entry, options = {}) {
   const repo = project.path;
+  const runner = getRunner(effectiveRunnerList(project)[0] || 'opencode');
+  const sprintHost = hostsLib.LOCAL_HOST;
+  entry.host = sprintHost;
+  entry.runnerId = runner ? runner.id : '';
+  entry.model = runner ? (modelsFor(project, 'implement', runner)[0] || '') : '';
+  if (!runner) {
+    sprintRunFailed(project, rt, entry, 'No runner available for sprint implement', '');
+    return false;
+  }
+  const model = entry.model;
+  const requeueSprintTask = () => {
+    appendLog(project.id, 'system', `Sprint task waiting: ${sprintHost} or its runner/model combo is in use.`);
+    rt.sprintPending.push({
+      runKey: entry.runKey,
+      taskIndex: entry.taskIndex,
+      taskText: entry.taskText,
+      sprint: entry.sprint,
+      mergePrevious: entry.mergePrevious,
+      deployMain: entry.deployMain,
+      prompt: entry.prompt
+    });
+    rt.resumeAt = Date.now() + 2000;
+    emitState();
+  };
+  if (activeHosts.has(sprintHost) || activeCombos.has(comboKey(sprintHost, runner.id, model))) {
+    requeueSprintTask();
+    return false;
+  }
+  if (!reserveHost(sprintHost)) {
+    requeueSprintTask();
+    return false;
+  }
+  // Reserve the (host, runner, model) combo globally (sprint runs always on LOCAL_HOST)
+  reserveCombo(sprintHost, runner.id, model);
   const runId = sprintLib.runIdFor(project.id, entry.sprint);
   const sprintBranch = sprintLib.sprintBranchFor(entry.sprint);
   const sprintBranchExists = sprintLib.branchExists(repo, sprintBranch);
@@ -3613,15 +3697,6 @@ function startSprintRun(project, rt, entry, options = {}) {
       }
     }
   }
-  const runner = getRunner(effectiveRunnerList(project)[0] || 'opencode');
-  if (!runner) {
-    sprintRunFailed(project, rt, entry, 'No runner available for sprint implement', '');
-    return false;
-  }
-  const model = modelsFor(project, 'implement', runner)[0] || '';
-  // Reserve the (host, runner, model) combo globally (sprint runs always on LOCAL_HOST)
-  const sprintHost = hostsLib.LOCAL_HOST;
-  reserveCombo(sprintHost, runner.id, model);
   const preamble = promptPreamble(sprintPromptBlock(entry));
   const prompt = preamble ? `${preamble}\n\n${entry.prompt}` : entry.prompt;
   let built;
@@ -3639,7 +3714,6 @@ function startSprintRun(project, rt, entry, options = {}) {
       host: sprintHost
     });
   } catch (error) {
-    releaseCombo(sprintHost, runner.id, model);
     sprintRunFailed(project, rt, entry, `Sprint implement could not build a command: ${error.message}`, '');
     return false;
   }
@@ -3647,7 +3721,6 @@ function startSprintRun(project, rt, entry, options = {}) {
   try {
     child = spawn(built.command, built.args, built.options);
   } catch (error) {
-    releaseCombo(sprintHost, runner.id, model);
     sprintRunFailed(project, rt, entry, `Sprint implement could not start: ${error.message}`, '');
     return false;
   }
@@ -4005,10 +4078,20 @@ async function startStep(project) {
           const host = selectStepHost(project, rt);
           return {
             host, hostIndex: rt.hostIndex, hostList: rt.hostCandidates,
-            runnerList: runnersForHost(project, host)
+            runnerList: runnersForHost(project, host), reserved: !!rt.reservedHost
           };
         })();
     const stepHostName = hostPick.host;
+    rt.reservedHost = hostPick.reserved ? stepHostName : '';
+    if (!stepHostName) {
+      rt.status = 'rateLimited';
+      rt.resumeAt = Date.now() + (hostPick.waitMs || 5000);
+      rt.nextPhase = phase;
+      appendLog(project.id, 'system', `All configured hosts are in use; next host available in ${Math.ceil((hostPick.waitMs || 5000) / 1000)}s.`);
+      emitState();
+      return;
+    }
+    appendLog(project.id, 'system', `Host: ${stepHostName} (reserved for ${phase}).`);
     rt.activeHost = stepHostName;
     rt.hostIndex = hostPick.hostIndex;
     rt.hostCandidates = hostPick.hostList;
@@ -4042,6 +4125,7 @@ async function startStep(project) {
         throw new Error(`AUTH REQUIRED: ${label} needs sign-in. ${(blocked && blocked.hint) || authFailures.hintFor(runnerPick.id)} Check home card.`);
       }
       if (runnerPick.waitMs > 0) {
+        releaseReservedHost(rt);
         rt.status = 'rateLimited';
         rt.resumeAt = Date.now() + runnerPick.waitMs;
         rt.nextPhase = rt.nextPhase || 'seed';
@@ -4101,6 +4185,7 @@ async function startStep(project) {
       try { handoff = fs.readFileSync(promptFile, 'utf8').trim(); } catch { /* missing */ }
       if (!handoff) {
         if (phase === 'analyze' || phase === 'implement') {
+          releaseReservedHost(rt);
           reseedMissingHandoff(project, rt, phase);
           return;
         }
@@ -4224,6 +4309,7 @@ async function startStep(project) {
       }
       const picked = rotationStore.pick(models, { host: stepHostName, skipActive: skipModels });
       if (picked.waitMs > 0) {
+        releaseReservedHost(rt);
         rt.status = 'rateLimited';
         rt.resumeAt = Date.now() + picked.waitMs;
         rt.nextPhase = phase;
@@ -4245,6 +4331,7 @@ async function startStep(project) {
       }
       if (modelIndex >= models.length) {
         // All models for this runner on this host are in use; treat as cooling
+        releaseReservedHost(rt);
         rt.status = 'rateLimited';
         rt.resumeAt = Date.now() + 5000;
         rt.nextPhase = phase;

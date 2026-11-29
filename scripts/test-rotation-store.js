@@ -77,5 +77,22 @@ assert.ok(store.readyAt('model-b', 'local') > 0, 'the adopted cooldown keeps its
 assert.equal(store.readyAt('model-b', 'smolpp-ai'), 0, 'the adopted cooldown stops blocking other hosts');
 assert.equal(store.adoptLegacyCooldowns('local'), 0, 'adoption is idempotent');
 
+// Model cursors are per host too: freeing a host must continue that host's
+// own list instead of jumping to another machine's position.
+store.reset();
+assert.equal(store.getCursorFor(MODELS, 'host-a'), 0, 'a fresh per-host cursor starts at 0');
+store.setCursorFor(MODELS, 'host-a', 1);
+store = freshStore();
+assert.equal(store.getCursorFor(MODELS, 'host-a'), 1, 'a per-host cursor survives a reload');
+assert.equal(store.getCursorFor(MODELS, 'host-b'), 0, 'another host keeps its own cursor');
+picked = store.pick(MODELS, { host: 'host-a' });
+assert.equal(picked.id, 'model-b', 'a host-scoped pick starts at that host cursor');
+assert.equal(store.getCursorFor(MODELS, 'host-a'), 2, 'a ready host-scoped pick advances that host cursor');
+picked = store.pick(MODELS, { host: 'host-b' });
+assert.equal(picked.id, 'model-a', 'a second host starts independently');
+assert.equal(store.getCursorFor(MODELS, 'host-b'), 1, 'the second host advances independently');
+store.advanceFor(['x', 'y'], 'host-a', 1);
+assert.equal(store.getCursorFor(['x', 'y'], 'host-a'), 0, 'per-host advance wraps');
+
 fs.rmSync(DIR, { recursive: true, force: true });
 console.log('rotation store: cursors persist, cooling is skipped, expiry honoured.');

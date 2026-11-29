@@ -227,7 +227,7 @@ function testExecutorAndServerWiring() {
   assert.ok(engine.includes('function pickHost'), 'hosts are picked from the configured cycle');
   assert.ok(engine.includes('function selectStepHost'), 'the host is selected before the runner');
   assert.ok(engine.includes('rotationStore.markCooling(saturated, Date.now() + pauseMs, rt.activeHost)'), 'rate limits are stored per host');
-  assert.ok(engine.includes('rotationStore.advance(hostCandidates'), 'the host cycle advances each step');
+  assert.ok(engine.includes('rotationStore.setCursor(hostList, hostIndex + 1)'), 'the host cycle advances when reserved');
   assert.ok(engine.includes("host: hostsLib.LOCAL_HOST"), 'healer and sprint steps stay local');
   assert.ok(engine.includes('effectiveHost:'), 'project state exposes the effective host');
   assert.ok(engine.includes('effectiveHosts:'), 'project state exposes the configured host cycle');

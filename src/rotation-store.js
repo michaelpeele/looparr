@@ -60,9 +60,20 @@ function cursorKey(list) {
   return list.join('\u0000');
 }
 
+function perHostCursorKey(list, host) {
+  const name = typeof host === 'string' ? host.trim() : '';
+  return name ? `${name}${SCOPE_SEP}${cursorKey(list)}` : cursorKey(list);
+}
+
 function getCursor(list) {
   const current = load();
   const value = Number(current.cursors[cursorKey(list)]);
+  return Number.isInteger(value) && value >= 0 ? value : 0;
+}
+
+function getCursorFor(list, host = '') {
+  const current = load();
+  const value = Number(current.cursors[perHostCursorKey(list, host)]);
   return Number.isInteger(value) && value >= 0 ? value : 0;
 }
 
@@ -74,9 +85,22 @@ function setCursor(list, index) {
   save();
 }
 
+function setCursorFor(list, host, index) {
+  if (!Array.isArray(list) || !list.length) return;
+  const current = load();
+  const normalized = ((Number(index) || 0) % list.length + list.length) % list.length;
+  current.cursors[perHostCursorKey(list, host)] = normalized;
+  save();
+}
+
 function advance(list, servedIndex) {
   if (!Array.isArray(list) || list.length < 2) return;
   setCursor(list, (Number(servedIndex) || 0) + 1);
+}
+
+function advanceFor(list, host, servedIndex) {
+  if (!Array.isArray(list) || list.length < 2) return;
+  setCursorFor(list, host, (Number(servedIndex) || 0) + 1);
 }
 
 function scopedKey(id, host = '') {
@@ -109,15 +133,19 @@ function isReady(id, host = '') {
 // Optional skipActive: a Set of model ids to skip (e.g., already active for this host+runner).
 function pick(list, { skipCooling = true, host = '', skipActive } = {}) {
   if (!Array.isArray(list) || !list.length) return { id: '', index: -1, waitMs: 0 };
-  const start = getCursor(list);
+  const scopedHost = typeof host === 'string' ? host.trim() : '';
+  const start = scopedHost ? getCursorFor(list, scopedHost) : getCursor(list);
   const now = Date.now();
   let earliest = Infinity;
   for (let offset = 0; offset < list.length; offset += 1) {
     const index = (start + offset) % list.length;
     const id = list[index];
     if (skipActive && skipActive.has(id)) continue;
-    const ready = skipCooling ? readyAt(id, host) : 0;
-    if (!ready) return { id, index, waitMs: 0 };
+    const ready = skipCooling ? readyAt(id, scopedHost) : 0;
+    if (!ready) {
+      if (scopedHost && list.length > 1) setCursorFor(list, scopedHost, index + 1);
+      return { id, index, waitMs: 0 };
+    }
     if (ready < earliest) earliest = ready;
   }
   return { id: list[start], index: start, waitMs: earliest === Infinity ? 0 : earliest - now };
@@ -184,11 +212,15 @@ module.exports = {
   load,
   save,
   cursorKey,
+  perHostCursorKey,
   scopedKey,
   adoptLegacyCooldowns,
   getCursor,
+  getCursorFor,
   setCursor,
+  setCursorFor,
   advance,
+  advanceFor,
   markCooling,
   readyAt,
   isReady,
