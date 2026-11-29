@@ -38,8 +38,8 @@ function testModelCatalogues() {
     'vibe advertises its account free-lane id and alias'
   );
   assert.ok(
-    opencodeModels.every((id) => id.startsWith('opencode/') || id.startsWith('kilo/')),
-    'opencode advertises only free OpenCode ids plus the Kilo Gateway lane'
+    opencodeModels.every((id) => id.startsWith('opencode/') || id.startsWith('kilo/') || id === 'openrouter/minimax/minimax-m3.1-flash'),
+    'opencode advertises free OpenCode ids, the Kilo Gateway lane, and the active OpenRouter promo'
   );
   assert.ok(kiloModels.every((id) => id.startsWith('kilo/')), 'kilo ids stay in its namespace');
   assert.equal(runnerSupportsModel(getRunner('kilo'), 'kilo/baidu/ernie-5.5-flash-preview:free'), true, 'kilo accepts its own ids');

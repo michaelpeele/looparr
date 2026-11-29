@@ -27,13 +27,16 @@ function findGit() {
 
 const REAL_GIT = findGit();
 const ORIGINAL_PATH = process.env.PATH;
+const serverChildren = new Set();
 let testRoot = null;
 
 function wait(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function waitFor(label, check, timeout = 15000) {
+// The checkout may live on a mounted filesystem (sshfs), where loading the
+// engine's dependency graph can take well over 15 seconds under load.
+async function waitFor(label, check, timeout = 60000) {
   const deadline = Date.now() + timeout;
   while (Date.now() < deadline) {
     const value = await check();
@@ -186,13 +189,15 @@ engine.getState = function patchedGetState(...args) {
   });
   let stderr = '';
   child.stderr.on('data', (chunk) => { stderr += String(chunk); });
+  serverChildren.add(child);
+  child.once('exit', () => serverChildren.delete(child));
   await waitFor(`server on ${port} to answer`, async () => {
     if (child.exitCode !== null) throw new Error(`server exited: ${stderr}`);
     try {
       const res = await request(port, 'GET', '/api/state');
       return res.status === 200;
     } catch { return false; }
-  });
+  }, 240000);
   return { child, port, stderr: () => stderr };
 }
 
@@ -427,6 +432,7 @@ async function main() {
 main().catch((error) => {
   console.error(error && error.stack || error);
   process.exitCode = 1;
-}).finally(() => {
+}).finally(async () => {
+  for (const child of [...serverChildren]) await stopServer(child);
   if (testRoot) fs.rmSync(testRoot, { recursive: true, force: true });
 });

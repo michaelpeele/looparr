@@ -12,7 +12,7 @@ const { loadDotEnv } = require('../env-file');
 // 4096) can require a password. The dev engine does not load the whole .env
 // (that would flip unrelated flags such as LOOPARR_EXECUTOR_URL), so pull in
 // only the attach password before any child inherits process.env.
-loadDotEnv(path.join(__dirname, '..', '..', '.env'), { keys: ['OPENCODE_PASSWORD'] });
+loadDotEnv(path.join(__dirname, '..', '..', '.env'), { keys: ['OPENCODE_PASSWORD', 'OPENROUTER_API_KEY'] });
 
 const SERVER_PORT = 4096;
 const SERVER_URL = `http://localhost:${SERVER_PORT}`;
@@ -26,6 +26,9 @@ const BRIDGE_CLIENT = path.join(__dirname, '..', '..', 'scripts', 'bridge-client
 // Ids OpenCode can resolve. Keep in step with the equivalent default settings
 // and `public/app.js`; the Kilo Gateway ids belong to the Kilo CLI runner.
 const MODELS = [
+  // OpenRouter Black Friday promo: keep MiniMax M3.1 Flash first while active.
+  // OPENROUTER_API_KEY is loaded above from .env, never stored in configs.
+  'openrouter/minimax/minimax-m3.1-flash',
   // The account's free draft model despite the missing `-free` suffix; the
   // settings default and `src/config.js` both rely on it resolving here.
   'opencode/big-pickle',

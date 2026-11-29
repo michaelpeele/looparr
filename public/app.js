@@ -10,6 +10,8 @@
     sidebar: $('sidebar'),
     sidebarNav: $('sidebar-nav'),
     sidebarBackdrop: $('sidebar-backdrop'),
+    buildsList: $('builds-list'),
+    buildsStatus: $('builds-status'),
     settingsForm: $('settings-form'),
     maxConcurrent: $('max-concurrent'),
     mode: $('mode'),
@@ -225,6 +227,7 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
   // ids at all (Vibe offers its account's free-lane aliases).
   const MODEL_OPTIONS_BY_RUNNER = {
     opencode: [
+      'openrouter/minimax/minimax-m3.1-flash',
       'opencode/big-pickle',
       'opencode/tidepool-alpha-free',
       'opencode/hy4-flash-free',
@@ -1788,6 +1791,111 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
       // card never keeps a raw host name where the label belongs.
       if (app.state) renderCards(app.state.projects || []);
     } catch { /* hosts are optional: the page keeps working without them */ }
+  }
+
+  // The build queue lives in the host executor (one build at a time on the
+  // machine that owns the projects tree). The panel is read-only apart from
+  // opening a log and cancelling, which keeps the queue the source of truth.
+  function buildElapsed(job) {
+    if (!job.startedAt) return '';
+    const seconds = Math.max(0, Math.round((job.elapsedMs || 0) / 1000));
+    return seconds < 90 ? `${seconds}s` : `${Math.round(seconds / 60)}m`;
+  }
+
+  // Which rows have their log open across 5s polls: the list is re-rendered from
+  // scratch each poll, so an open log has to be re-populated afterwards.
+  const openBuildLogs = new Set();
+
+  function fillBuildLog(row, id) {
+    const pre = row.querySelector('.build-log');
+    if (!pre) return Promise.resolve();
+    pre.hidden = false;
+    if (!pre.textContent) pre.textContent = 'loading…';
+    return api(`/api/builds/${encodeURIComponent(id)}`).then((payload) => {
+      pre.textContent = (payload && payload.log) || '(no output yet)';
+      pre.scrollTop = pre.scrollHeight;
+    }).catch((error) => { pre.textContent = error.message; });
+  }
+
+  function renderBuilds(data) {
+    if (!dom.buildsList) return;
+    const jobs = data && Array.isArray(data.jobs) ? data.jobs : [];
+    const running = data && data.running;
+    const queued = data && Number.isInteger(data.queued) ? data.queued : 0;
+    if (dom.buildsStatus) {
+      const parts = [running ? `building ${running.project || running.id}` : 'idle'];
+      if (queued) parts.push(`${queued} queued`);
+      if (data && Number.isInteger(data.memAvailableMb)) parts.push(`${data.memAvailableMb} MB free`);
+      if (data && Number.isInteger(data.minMemMb)) parts.push(`floor ${data.minMemMb} MB`);
+      if (data && data.error) parts.push(String(data.error));
+      dom.buildsStatus.textContent = parts.join(' · ');
+    }
+    if (!jobs.length) {
+      dom.buildsList.innerHTML = '<p class="muted">Nothing queued. Image builds are submitted here instead of running inside a step.</p>';
+      return;
+    }
+    dom.buildsList.innerHTML = jobs.slice(0, 8).map((job) => {
+      const cancellable = job.status === 'queued' || job.status === 'running';
+      const memory = job.waitingForMemoryMb ? ` · waiting for memory (${job.waitingForMemoryMb} MB)` : '';
+      const error = job.error ? `<span class="build-error">${esc(job.error)}</span>` : '';
+      return [
+        `<div class="build-row" data-build-id="${esc(job.id)}" data-status="${esc(job.status)}">`,
+        '<div class="build-main">',
+        `<strong>${esc(job.project || job.id)}</strong>`,
+        `<span class="build-command">${esc(job.command || '')}</span>`,
+        '</div>',
+        `<span class="build-state" data-state="${esc(job.status)}">${esc(job.status)}${job.exitCode === 0 || job.exitCode ? ` (${job.exitCode})` : ''}</span>`,
+        `<span class="build-meta muted">${esc(buildElapsed(job))}${esc(memory)}</span>`,
+        error,
+        `<button class="build-button" type="button" data-build-action="log">Log</button>`,
+        `<button class="build-button" type="button" data-build-action="cancel" ${cancellable ? '' : 'disabled'}>Cancel</button>`,
+        '<pre class="build-log" hidden></pre>',
+        '</div>'
+      ].join('');
+    }).join('');
+    for (const id of openBuildLogs) {
+      const row = Array.from(dom.buildsList.querySelectorAll('[data-build-id]'))
+        .find((entry) => entry.dataset.buildId === id);
+      if (row) void fillBuildLog(row, id);
+    }
+  }
+
+  function refreshBuilds() {
+    if (!dom.buildsList) return Promise.resolve();
+    return api('/api/builds').then(renderBuilds).catch((error) => {
+      if (dom.buildsStatus) dom.buildsStatus.textContent = error.message || 'build queue unavailable';
+    });
+  }
+
+  function toggleBuildLog(row, id) {
+    const pre = row.querySelector('.build-log');
+    if (!pre) return;
+    if (openBuildLogs.has(id)) {
+      openBuildLogs.delete(id);
+      pre.hidden = true;
+      return;
+    }
+    openBuildLogs.add(id);
+    void fillBuildLog(row, id);
+  }
+
+  function cancelBuild(id) {
+    api(`/api/builds/${encodeURIComponent(id)}/cancel`, { method: 'POST' })
+      .catch(() => {})
+      .then(() => refreshBuilds());
+  }
+
+  function bindBuilds() {
+    if (!dom.buildsList || dom.buildsList.dataset.bound === '1') return;
+    dom.buildsList.dataset.bound = '1';
+    dom.buildsList.addEventListener('click', (event) => {
+      const row = event.target.closest('[data-build-id]');
+      if (!row) return;
+      const action = event.target.closest('[data-build-action]');
+      if (!action) return;
+      if (action.dataset.buildAction === 'log') toggleBuildLog(row, row.dataset.buildId);
+      if (action.dataset.buildAction === 'cancel') cancelBuild(row.dataset.buildId);
+    });
   }
 
   function updateHostSummary(state) {
@@ -5245,4 +5353,7 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
   setInterval(updateAllCountdowns, 1000);
   void refreshHosts(true);
   setInterval(() => { void refreshHosts(true); }, 60000);
+  bindBuilds();
+  void refreshBuilds();
+  setInterval(() => { void refreshBuilds(); }, 5000);
 })();

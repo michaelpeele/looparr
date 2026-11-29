@@ -1123,6 +1123,79 @@ async function authExecutorFetch(route, { method = 'GET', body } = {}) {
   }
 }
 
+// Image builds run in the host executor's queue (one at a time, on the machine
+// that owns the projects tree) instead of inside an agent step. These routes
+// are the only way in from the UI or an agent, and they only forward the
+// executor's own answer so the queue stays the single source of truth.
+async function relayBuildExecutor(route, { method = 'GET', body } = {}) {
+  const { executorUrl, token } = authExecutorConfig();
+  if (!token) {
+    return { status: 503, body: { ok: false, error: 'Host executor is not configured (LOOPARR_EXECUTOR_TOKEN missing)' } };
+  }
+  try {
+    const response = await fetch(`${executorUrl}${route}`, {
+      method,
+      headers: {
+        authorization: `Bearer ${token}`,
+        ...(body ? { 'content-type': 'application/json' } : {})
+      },
+      body: body ? JSON.stringify(body) : undefined
+    });
+    const text = await response.text();
+    let payload = null;
+    try {
+      payload = text ? JSON.parse(text) : null;
+    } catch {
+      payload = { error: text };
+    }
+    return { status: response.status, body: payload };
+  } catch (error) {
+    return { status: 502, body: { ok: false, error: `host executor unreachable: ${error.message}` } };
+  }
+}
+
+function findProjectForBuild(body) {
+  const key = String((body && (body.projectId || body.project)) || '').trim();
+  if (!key) return null;
+  const projects = engine.getState().projects;
+  return projects.find((project) => project.id === key)
+    || projects.find((project) => String(project.name || '').toLowerCase() === key.toLowerCase())
+    || null;
+}
+
+app.get('/api/builds', async (req, res) => {
+  const result = await relayBuildExecutor('/builds');
+  return res.status(result.status).json(result.body);
+});
+
+app.post('/api/builds', async (req, res) => {
+  const project = findProjectForBuild(req.body || {});
+  if (!project) return fail(res, 404, 'Project not found');
+  if (!Array.isArray(req.body && req.body.argv) || !req.body.argv.length) {
+    return fail(res, 400, 'argv is required');
+  }
+  const result = await relayBuildExecutor('/build', {
+    method: 'POST',
+    body: {
+      project: project.name || project.id,
+      cwd: project.path,
+      argv: req.body.argv.map((part) => String(part)),
+      requestedBy: 'engine'
+    }
+  });
+  return res.status(result.status).json(result.body);
+});
+
+app.get('/api/builds/:id', async (req, res) => {
+  const result = await relayBuildExecutor(`/build/${encodeURIComponent(req.params.id)}`);
+  return res.status(result.status).json(result.body);
+});
+
+app.post('/api/builds/:id/cancel', async (req, res) => {
+  const result = await relayBuildExecutor(`/build/${encodeURIComponent(req.params.id)}/cancel`, { method: 'POST' });
+  return res.status(result.status).json(result.body);
+});
+
 app.get('/api/auth/clients', (req, res) => {
   const state = engine.getState();
   const blocked = Array.isArray(state.authFailures) ? state.authFailures : [];

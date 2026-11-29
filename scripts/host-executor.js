@@ -15,6 +15,7 @@ const {
 } = require('../src/runners/opencode-session');
 const selfhealStatus = require('../src/selfheal-status');
 const hostsLib = require('../src/hosts');
+const { createBuildQueue } = require('../src/build-queue');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 const DEFAULT_PROJECTS_ROOT = '/home/michaelpeele/ai-projects';
@@ -121,6 +122,66 @@ try {
   projectsRoot = fs.realpathSync(process.env.LOOPARR_PROJECTS_ROOT || DEFAULT_PROJECTS_ROOT);
 } catch {
   fail(`Projects root not found: ${process.env.LOOPARR_PROJECTS_ROOT || DEFAULT_PROJECTS_ROOT}`);
+}
+
+function envInt(name, fallback) {
+  const parsed = Number.parseInt(process.env[name] || '', 10);
+  return Number.isInteger(parsed) && parsed >= 0 ? parsed : fallback;
+}
+
+// Image builds are queued here instead of running inside an agent step: they
+// need the machine that owns the projects tree (local disk, the big volume),
+// they are minutes long, and the engine only has one worker slot to lose.
+const BUILD_STATE_DIR = path.join(REPO_ROOT, '.looparr', 'builds');
+const buildQueue = createBuildQueue({
+  stateFile: path.join(BUILD_STATE_DIR, 'queue.json'),
+  logDir: path.join(BUILD_STATE_DIR, 'logs'),
+  minMemMb: envInt('LOOPARR_BUILD_MIN_MEM_MB', 1200),
+  timeoutMs: envInt('LOOPARR_BUILD_TIMEOUT_MS', 30 * 60 * 1000),
+  onEvent: (event) => {
+    const job = event.job || {};
+    if (event.type === 'build-start') {
+      process.stdout.write(`[host-executor] build start ${job.id} ${job.command} in ${job.cwd}\n`);
+    } else if (event.type === 'build-finish') {
+      process.stdout.write(`[host-executor] build ${job.status} ${job.id} exit=${job.exitCode} ${job.error || ''}\n`);
+    } else if (event.type === 'build-waiting-memory') {
+      process.stdout.write(`[host-executor] build ${job.id} waiting for memory: ${event.availableMb} MB available < ${event.minMemMb} MB required\n`);
+    }
+  }
+});
+
+// Only image builds are accepted: everything else an agent can still run itself
+// in the step, and a generic shell queue would be a second remote executor.
+function buildArgvAllowed(argv) {
+  if (!Array.isArray(argv) || !argv.length) return false;
+  if (argv[0] !== 'docker') return false;
+  const rest = argv.slice(1);
+  if (rest[0] === 'build' || rest[0] === 'buildx') return true;
+  return rest[0] === 'compose' && rest.includes('build');
+}
+
+function buildJobFromBody(body) {
+  const argv = Array.isArray(body && body.argv) ? body.argv.map((part) => String(part)) : [];
+  if (!buildArgvAllowed(argv)) {
+    throw new Error('only `docker build` / `docker compose build` can be queued');
+  }
+  if (!body || typeof body.cwd !== 'string' || !body.cwd.trim()) throw new Error('cwd is required');
+  let cwd;
+  try {
+    cwd = fs.realpathSync(path.resolve(body.cwd));
+  } catch {
+    throw new Error('cwd does not exist');
+  }
+  if (!isInside(projectsRoot, cwd)) throw new Error('cwd is outside the allowed projects root');
+  const project = typeof body.project === 'string' && body.project.trim()
+    ? body.project.trim().slice(0, 120)
+    : path.basename(cwd);
+  return {
+    project,
+    cwd,
+    argv,
+    requestedBy: typeof body.requestedBy === 'string' ? body.requestedBy.trim().slice(0, 80) : ''
+  };
 }
 
 const activeRuns = new Map();
@@ -1162,6 +1223,39 @@ function scheduleRestart(repoRoot) {
   }, 5000).unref?.();
 }
 
+function handleBuilds(req, res) {
+  return sendJson(res, 200, { ...buildQueue.status(), jobs: buildQueue.list() });
+}
+
+function handleBuildSubmit(req, res) {
+  return readJson(req).then(
+    (body) => {
+      try {
+        const job = buildQueue.enqueue(buildJobFromBody(body));
+        return sendJson(res, 202, { job, status: buildQueue.status() });
+      } catch (error) {
+        return sendJson(res, 400, { error: error.message });
+      }
+    },
+    (error) => sendJson(res, 400, { error: error.message })
+  );
+}
+
+const BUILD_ROUTE = /^\/build\/([^/?]+)(\/cancel)?$/;
+
+function handleBuildRoute(req, res, match) {
+  const id = decodeURIComponent(match[1]);
+  if (match[2]) {
+    if (req.method !== 'POST') return sendJson(res, 405, { error: 'method not allowed' });
+    const job = buildQueue.cancel(id);
+    return job ? sendJson(res, 200, { job }) : sendJson(res, 404, { error: 'unknown build' });
+  }
+  if (req.method !== 'GET') return sendJson(res, 405, { error: 'method not allowed' });
+  const job = buildQueue.get(id);
+  if (!job) return sendJson(res, 404, { error: 'unknown build' });
+  return sendJson(res, 200, { job, log: buildQueue.tail(id) });
+}
+
 const server = http.createServer((req, res) => {
   if (req.url === '/health' && req.method === 'GET') {
     return sendJson(res, 200, {
@@ -1172,7 +1266,8 @@ const server = http.createServer((req, res) => {
       kiloProviderPath: providerStatus.path,
       runnerBinaries: { opencode: opencodeBin, kilo: kiloBin, vibe: vibeBin },
       hostsPath: hostsLib.HOSTS_PATH,
-      hostsError: hostsLib.readHosts().error
+      hostsError: hostsLib.readHosts().error,
+      builds: buildQueue.status()
     });
   }
   if (req.url.startsWith('/hosts') && req.method === 'GET') {
@@ -1202,6 +1297,19 @@ const server = http.createServer((req, res) => {
   if (req.url === '/cancel' && req.method === 'POST') {
     return handleCancel(req, res);
   }
+  if (req.url === '/builds' && req.method === 'GET') {
+    if (!authorized(req)) return sendJson(res, 401, { error: 'unauthorized' });
+    return handleBuilds(req, res);
+  }
+  if (req.url === '/build' && req.method === 'POST') {
+    if (!authorized(req)) return sendJson(res, 401, { error: 'unauthorized' });
+    return handleBuildSubmit(req, res);
+  }
+  const buildMatch = BUILD_ROUTE.exec(req.url);
+  if (buildMatch) {
+    if (!authorized(req)) return sendJson(res, 401, { error: 'unauthorized' });
+    return handleBuildRoute(req, res, buildMatch);
+  }
   if (req.url === '/selfheal/merge' && req.method === 'POST') {
     return handleSelfhealMerge(req, res);
   }
@@ -1228,6 +1336,7 @@ server.listen(port, bind, () => {
 server.on('error', (error) => fail(`server error: ${error.message}`));
 
 function shutdown() {
+  buildQueue.close();
   for (const entry of activeRuns.values()) entry.child.kill('SIGTERM');
   for (const session of authSessions.values()) {
     session.finalized = true;

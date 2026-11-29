@@ -10,6 +10,7 @@ const path = require('path');
 const RUNNERS = ['opencode', 'kilo', 'vibe'];
 const NAME_PATTERN = /^[a-z0-9][a-z0-9._-]{0,62}$/;
 const LOCAL_HOST = 'local';
+const DEFAULT_BUILD_ROOT = '/var/tmp/looparr-build';
 const HOSTS_PATH = path.resolve(
   process.env.LOOPARR_HOSTS_PATH || path.join(__dirname, '..', '.looparr', 'hosts.json')
 );
@@ -78,6 +79,10 @@ function normalizeHost(name, raw) {
     // A dropped sshfs mount would otherwise let a run edit an empty directory
     // that looks like the project, so remote runs check the mount by default.
     requireMount: transport === 'ssh' ? raw.requireMount !== false : false,
+    // Build output stays on this host's own disk, never on the sshfs mount.
+    // /var/tmp rather than /tmp: /tmp is tmpfs on the Pi hosts, so a build
+    // there would eat RAM (and vanish on reboot).
+    buildRoot: transport === 'ssh' ? text(raw.buildRoot, 4096) || DEFAULT_BUILD_ROOT : '',
     connectTimeoutSeconds: Number.isInteger(connectTimeout) && connectTimeout > 0 && connectTimeout <= 120
       ? connectTimeout
       : 8,
@@ -177,6 +182,7 @@ function remotePath(host, localCwd, localRoot) {
 module.exports = {
   HOSTS_PATH,
   LOCAL_HOST,
+  DEFAULT_BUILD_ROOT,
   RUNNERS,
   readHosts,
   hostName,

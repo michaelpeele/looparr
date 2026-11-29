@@ -2429,6 +2429,57 @@ function injectPromotionRule(prompt, projectPath) {
   return `${promotionRuleBlock()}\n\n${prompt}\n\n${promotionRuleBlock(repeatTitle)}`;
 }
 
+// Remote steps run against an sshfs mount of this machine's projects tree, so
+// every object file written inside the repository crosses SSH. An in-tree
+// ESP-IDF build on a Pi managed 2.3 objects a minute (1892 objects ≈ 13 h) and
+// held the only worker slot the whole time, so remote steps are told to keep
+// build output on the executing host's own disk.
+function remoteBuildDir(project, host) {
+  const slugify = (value) => String(value || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 60);
+  const root = String((host && host.buildRoot) || hostsLib.DEFAULT_BUILD_ROOT).replace(/\/+$/, '');
+  const slug = slugify(project && project.name) || slugify(project && project.id) || 'project';
+  return `${root}/${slug}`;
+}
+
+function remoteBuildNote(project, hostName) {
+  const host = hostsLib.readHosts().hosts[hostName];
+  if (!host || host.transport !== 'ssh') return '';
+  const dir = remoteBuildDir(project, host);
+  return [
+    `Build output (this step runs on ${host.name}; the repository there is an sshfs mount, so anything written into the tree crosses SSH — an in-tree ESP-IDF build on this class of host measured 2.3 objects/min and ran for hours):`,
+    `- Create \`${dir}\` (\`mkdir -p ${dir}\`) and send every build artifact there, never inside the repository:`,
+    `  ESP-IDF \`idf.py -B ${dir} build\` · CMake \`cmake -S . -B ${dir}\` · .NET \`dotnet build --artifacts-path ${dir}\` and \`dotnet test --artifacts-path ${dir}\` · pytest \`PYTHONPYCACHEPREFIX=${dir}/pycache pytest …\``,
+    '- Prefer a type-check over a full build when that proves the change (`npx tsc --noEmit`, `dotnet build --no-restore`).',
+    '- `node_modules` is already present on the mount: reuse it, and do not reinstall or delete it unless a dependency file changed. Reading it over the mount is slow, so run targeted test files rather than a whole suite sweep.',
+    `- Check the space first (\`df -h ${dir}\`); the build cache lives on this host's own disk and is reused by the next build of the same project.`,
+    '- If a build is still slow, report how long it ran and stop; never leave a step open for hours.',
+    '- No Docker daemon is available on this host: use the native toolchain, never `docker` or `docker compose`.'
+  ].join('\n');
+}
+
+// Image builds live in the host executor's queue (see src/build-queue.js): one
+// at a time, on the machine that owns the projects tree, outside the agent's
+// cgroup. An agent that runs `docker compose build` itself blocks its step for
+// the whole build; the queue is the supported path.
+const BUILD_QUEUE_API = String(process.env.LOOPARR_PUBLIC_API_URL || 'http://100.109.231.108:3000').replace(/\/+$/, '');
+
+function buildQueueNote(projectPath) {
+  const lines = [
+    'Image builds (do not run `docker build`, `docker buildx build` or `docker compose build` inside a step: a build holds this machine\u2019s only worker slot for its whole run and must execute on the box that owns the tree):',
+    `- Queue one: \`curl -s -X POST ${BUILD_QUEUE_API}/api/builds -H 'content-type: application/json' -d '{"project":"<project name>","argv":["docker","compose","build"]}'\``,
+    `- Poll it with \`curl -s ${BUILD_QUEUE_API}/api/builds/<id>\` (job status plus the log tail); cancel with \`POST ${BUILD_QUEUE_API}/api/builds/<id>/cancel\`.`,
+    '- Do not block the step waiting for it: submit, note the id in the handoff, and keep working; the queue is visible in the UI.'
+  ];
+  if (usesLooparrPromotion(projectPath)) {
+    lines.push('This repository\u2019s own promotion still goes through `npm run restart:looparr` (the rule above), not the queue.');
+  }
+  return lines.join('\n');
+}
+
 function shortCommand(command, args) {
   const preview = args.map((arg) => (arg.length > 90 ? `${arg.slice(0, 90)}…` : arg));
   return `$ ${command} ${preview.join(' ')}`;
@@ -2632,7 +2683,10 @@ function tryNextCandidate(project, rt, runner, phase, code) {
 }
 
 async function spawnRunnerAttempt(project, rt, runner, options) {
-  const { prompt, url, files, model, runKey, phase, task, models, sessionId = '' } = options;
+  const { url, files, model, runKey, phase, task, models, sessionId = '' } = options;
+  const hostName = rt.activeHost || hostsLib.LOCAL_HOST;
+  const buildNotes = [buildQueueNote(project.path), remoteBuildNote(project, hostName)].filter(Boolean);
+  const prompt = buildNotes.length ? `${buildNotes.join('\n\n')}\n\n${options.prompt}` : options.prompt;
   const built = runner.buildCommand({
     prompt,
     cwd: project.path,
@@ -4886,6 +4940,9 @@ module.exports = {
   shouldRetryTransientTransport,
   scheduleTransientTransportContinue,
   promptPreamble,
+  remoteBuildDir,
+  remoteBuildNote,
+  buildQueueNote,
   injectPromotionRule,
   usesLooparrPromotion,
   isMetaPromptHandoff,

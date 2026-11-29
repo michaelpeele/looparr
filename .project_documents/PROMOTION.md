@@ -307,6 +307,23 @@ onto `master` by hand. Both paths require the verified sequence above.
   `{ok:true, available:true, clients:[]}`. `npm run watchdog:check` reported
   steady. Live human-approved round remained separate from promotion.
 
+- 2026-11-29 — OpenRouter MiniMax M3.1 Flash promo configuration. `npm test`
+  green, `git diff --check` clean. Dry run detected stale `public/app.js`,
+  `scripts/test-release-control.js`, `scripts/test-runner-payload.js`, and
+  `src/runners/opencode.js`, and made no Docker call. `npm run restart:looparr`
+  promoted through `systemd-run --user --unit=looparr-promote` (run
+  `2fb08b9a-3565-483b-9d20-5d5953d9fa2e`), finished 02:19:44.693Z. Status
+  `result: "success"`, `phase: "done"`, `apiStateOk: true`, `watchdogOk: true`,
+  `error: null`. Image
+  `sha256:15699b6352acde35f2f9d7991fe8d560e789ae2a58910fe9788c968049e11ec0`,
+  container `0253e2c5e9a1db96619d31e03ee2487d121d6064f64efb844c8bb148b4044c7f`
+  healthy. All 116 `src`/`public`/`scripts` container hashes matched local
+  (`bad=0`); served `/`, `/styles.css`, `/app.js`, and `/favicon.svg` matched
+  local `public/`; `/api/state` returned `projects` and `settings`, with all
+  five model fields starting `openrouter/minimax/minimax-m3.1-flash`;
+  `npm run watchdog:check` steady. Nonfatal: active-run postcheck
+  `fetch failed`, matching documented precedent.
+
 ## Idempotent, observable promotion (promotion-status.json)
 
 `npm run restart:looparr` is idempotent. Every run writes
