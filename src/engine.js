@@ -197,6 +197,7 @@ function ensureRuntime(project) {
       currentTask: '',
       nextPhase: 'seed',
       resumeAt: null,
+      hostBusyLogAt: 0,
       cooloffUntil: null,
       error: '',
       logs: [],
@@ -1192,8 +1193,13 @@ function reconcileExternalPlan(project) {
     rt.currentTask && plan.tasks.some((task) => !task.checked && task.text === rt.currentTask)
   );
   if (stillCurrent) return;
+  // Between a step close and the next dispatch, rt.currentTask is briefly
+  // empty. The stamped handoff still names the task that step ran, so a
+  // concurrent plan edit can be classified as an explicit check instead of
+  // falling through to the generic degraded path.
+  const reconciledTask = rt.currentTask || readHandoffTask(project);
   const wasChecked = Boolean(
-    rt.currentTask && plan.tasks.some((task) => task.checked && task.text === rt.currentTask)
+    reconciledTask && plan.tasks.some((task) => task.checked && task.text === reconciledTask)
   );
   const hadHandoff = hasHandoff(project);
   const implementChildActive = Boolean(
@@ -1213,7 +1219,7 @@ function reconcileExternalPlan(project) {
   if (wasChecked) {
     autoResume.appendAudit(project, 'plan-reconcile-degraded', {
       phase: rt.nextPhase,
-      task: rt.currentTask || '',
+      task: reconciledTask,
       cause: 'task-explicitly-checked'
     });
     rt.currentTask = '';
@@ -4066,6 +4072,11 @@ async function startStep(project) {
       return;
     }
     const runKey = runKeyFor(project, phase, task.text);
+    // Free any reservation left by a prior invocation (startStep only re-enters
+    // with rt.child null, so a set rt.reservedHost is stale — e.g. after a
+    // transient-transport close). Without this, line 4086-style overwrites leak
+    // the old host in activeHosts and every later pick reports "all hosts in use".
+    releaseReservedHost(rt);
     // Host first: runner support and model cooldowns are per machine. With
     // runner rotation on, the host pick walks every configured machine, so a
     // host whose runners are all cooling hands the step to the next host's set.
@@ -4087,7 +4098,10 @@ async function startStep(project) {
       rt.status = 'rateLimited';
       rt.resumeAt = Date.now() + (hostPick.waitMs || 5000);
       rt.nextPhase = phase;
-      appendLog(project.id, 'system', `All configured hosts are in use; next host available in ${Math.ceil((hostPick.waitMs || 5000) / 1000)}s.`);
+      if (Date.now() - (rt.hostBusyLogAt || 0) >= 60_000) {
+        rt.hostBusyLogAt = Date.now();
+        appendLog(project.id, 'system', `All configured hosts are in use; next host available in ${Math.ceil((hostPick.waitMs || 5000) / 1000)}s.`);
+      }
       emitState();
       return;
     }

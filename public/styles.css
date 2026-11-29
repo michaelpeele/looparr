@@ -1493,6 +1493,7 @@ body.plan-dragging .checklist { cursor: grabbing; }
 
 /* Build queue panel: one serialised build list fed by /api/builds. */
 .builds-panel { margin-top: 18px; }
+.build-tabs-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .build-tabs { display: inline-flex; gap: 4px; padding: 3px; border: 1px solid var(--border); border-radius: 9px; background: rgba(12, 19, 31, 0.6); }
 .build-tab {
   font: inherit;

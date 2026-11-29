@@ -13,6 +13,7 @@
     buildsTabs: $('builds-tabs'),
     buildsActive: $('builds-active'),
     buildsHistory: $('builds-history'),
+    buildsHideAll: $('builds-hide-all'),
     buildsList: $('builds-list'),
     buildsStatus: $('builds-status'),
     settingsForm: $('settings-form'),
@@ -1843,6 +1844,8 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
   const BUILD_VIEW_LIMIT = 12;
   const FINISHED_BUILD_STATES = new Set(['succeeded', 'failed', 'cancelled']);
   let buildsView = 'active';
+  let buildsHideableIds = [];
+  let buildsHidingAll = false;
 
   function fillBuildLog(row, id) {
     const pre = row.querySelector('.build-log');
@@ -1864,6 +1867,12 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
     dom.buildsHistory.classList.toggle('active', !active);
   }
 
+  function renderBuildHideAll() {
+    if (!dom.buildsHideAll) return;
+    dom.buildsHideAll.hidden = buildsView !== 'history';
+    dom.buildsHideAll.disabled = buildsHidingAll || buildsHideableIds.length === 0;
+  }
+
   function renderBuilds(data) {
     if (!dom.buildsList) return;
     renderBuildTabs();
@@ -1881,6 +1890,8 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
     const visible = jobs.filter((job) => (buildsView === 'history'
       ? FINISHED_BUILD_STATES.has(job.status) && !job.hidden
       : job.status === 'queued' || job.status === 'running'));
+    buildsHideableIds = buildsView === 'history' ? visible.map((job) => job.id) : [];
+    renderBuildHideAll();
     if (!visible.length) {
       dom.buildsList.innerHTML = buildsView === 'history'
         ? '<p class="muted">No visible build history. Finished builds stay here until hidden.</p>'
@@ -1947,10 +1958,27 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
       .then(() => refreshBuilds());
   }
 
+  async function hideAllBuilds() {
+    const ids = buildsHideableIds.slice();
+    if (buildsHidingAll || buildsView !== 'history' || !ids.length) return;
+    buildsHidingAll = true;
+    renderBuildHideAll();
+    for (const id of ids) {
+      try {
+        await api(`/api/builds/${encodeURIComponent(id)}/hide`, { method: 'POST' });
+      } catch { /* keep hiding the remaining history rows */ }
+    }
+    await refreshBuilds();
+    buildsHidingAll = false;
+    renderBuildHideAll();
+  }
+
   function setBuildsView(view) {
     if (view === buildsView) return;
     buildsView = view;
+    buildsHideableIds = [];
     renderBuildTabs();
+    renderBuildHideAll();
     void refreshBuilds();
   }
 
@@ -1963,6 +1991,10 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
 
   function bindBuilds() {
     bindBuildTabs();
+    if (dom.buildsHideAll && dom.buildsHideAll.dataset.bound !== '1') {
+      dom.buildsHideAll.dataset.bound = '1';
+      dom.buildsHideAll.addEventListener('click', () => { void hideAllBuilds(); });
+    }
     if (!dom.buildsList || dom.buildsList.dataset.bound === '1') return;
     dom.buildsList.dataset.bound = '1';
     dom.buildsList.addEventListener('click', (event) => {

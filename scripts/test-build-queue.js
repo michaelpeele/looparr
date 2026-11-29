@@ -195,6 +195,9 @@ async function main() {
   const engineSource = fs.readFileSync(path.join(REPO_ROOT, 'src/engine.js'), 'utf8');
   const executorSource = fs.readFileSync(path.join(REPO_ROOT, 'scripts/host-executor.js'), 'utf8');
   const serverSource = fs.readFileSync(path.join(REPO_ROOT, 'server.js'), 'utf8');
+  const appSource = fs.readFileSync(path.join(REPO_ROOT, 'public/app.js'), 'utf8');
+  const htmlSource = fs.readFileSync(path.join(REPO_ROOT, 'public/index.html'), 'utf8');
+  const cssSource = fs.readFileSync(path.join(REPO_ROOT, 'public/styles.css'), 'utf8');
 
   check('the prompt tells agents to queue builds instead of running them', () => {
     assert.ok(engineSource.includes('function buildQueueNote'), 'engine has the queue note');
@@ -226,6 +229,19 @@ async function main() {
       executorSource.includes("action === 'hide' ? buildQueue.hide(id) : buildQueue.cancel(id)"),
       'hide and cancel use the same narrow action branch'
     );
+  });
+
+  check('history rows and the toolbar both expose hide actions', () => {
+    assert.ok(htmlSource.includes('id="builds-tabs"'), 'tabs still own the tablist id');
+    assert.ok(htmlSource.includes('id="builds-hide-all"'), 'hide all button exists');
+    assert.ok(htmlSource.includes('class="build-tabs-row"'), 'tabs and hide all share a row');
+    assert.ok(appSource.includes('data-build-action="hide"'), 'history rows render a hide button');
+    assert.ok(appSource.includes('function hideAllBuilds()'), 'hide all handler exists');
+    assert.ok(appSource.includes('dom.buildsHideAll.hidden = buildsView !== \'history\''), 'hide all is hidden on active view');
+    assert.ok(appSource.includes('dom.buildsHideAll.disabled = buildsHidingAll'), 'hide all is disabled while busy or empty');
+    assert.ok(appSource.includes("/api/builds/${encodeURIComponent(id)}/hide"), 'hide all calls the hide route per job');
+    assert.ok(cssSource.includes('.build-tabs-row { display: flex;'), 'tabs row lays out left and right controls');
+    assert.ok(cssSource.includes('justify-content: space-between;'), 'hide all aligns right');
   });
 
   console.log('build queue tests passed');
