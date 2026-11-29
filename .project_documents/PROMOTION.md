@@ -44,6 +44,30 @@ Run in order. Any failure blocks promotion.
 - [ ] Promotion log entry appended
 
 
+## Watchdog self-heal
+
+The watchdog timer also runs `scripts/self-heal-trigger.js` (via
+`bash scripts/restart-watchdog.sh self-heal`). Detection is read-only; a repair
+session starts only after two failed strict checks at least 60 seconds apart.
+
+- Marker files under `.looparr/`: `self-heal.lock` (atomic, reclaimed only when
+  the recorded pid is dead and the lock is older than 30 minutes),
+  `self-heal.state.json`, `self-heal.probe.json`, `self-heal.result.json`, and
+  `logs/self-heal.log`.
+- Loop guards: 30-minute cooldown after failure, at most 3 spawns in a rolling
+  24 hours, and one live session pid at a time. `executor-down` with active step
+  children is blocked and cooled down rather than restarted.
+- The marker is owned and cleared only by the trigger, after five continuous
+  minutes of green container, image, API, served-asset, and watchdog gates.
+  The healer never deletes the marker.
+- Env overrides: `LOOPARR_SELF_HEAL_DIR`, `LOOPARR_SELF_HEAL_COOLDOWN_MINUTES`,
+  `LOOPARR_SELF_HEAL_MAX_ATTEMPTS`, `LOOPARR_SELF_HEAL_STABLE_MINUTES`,
+  `LOOPARR_SELF_HEAL_STALE_MINUTES`, `LOOPARR_SELF_HEAL_MIN_FAILURE_GAP_SECONDS`,
+  `LOOPARR_OPENCODE_BIN`, and `LOOPARR_SELF_HEAL_NO_SPAWN=1` for dry decisions.
+- Production repair is only `npm run restart:looparr -- --dry-run` followed by
+  `npm run restart:looparr`. Raw compose build/up paths are never used by the
+  healer or the watchdog self-heal path.
+
 ## Promotion execution path
 
 `scripts/restart-looparr.js` is the compose launcher. `scripts/promote.sh` and host-executor restart requests delegate to it; agents request promotions, they do not run `docker compose` directly.

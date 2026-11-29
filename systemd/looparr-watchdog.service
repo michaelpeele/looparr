@@ -1,7 +1,8 @@
 [Unit]
 Description=Looparr watchdog (re-converge an interrupted restart)
 # Runs scripts/restart-watchdog.sh in timer mode: fix under the restart lock,
-# quiet on a held lock (exit 75), read-only review every 5th cycle.
+# quiet on a held lock (exit 75), read-only review every 5th cycle; the timer
+# path also runs the non-fatal marker-gated self-heal trigger after the fix pass.
 After=network-online.target docker.service
 Wants=network-online.target
 

@@ -23,15 +23,18 @@ set -Eeuo pipefail
 #          and every 5th cycle run the read-only check body as a `review:` pass.
 #          Never bypasses scripts/restart-lock.sh and never reports a held lock
 #          as a failure.
+#   self-heal  Run the marker-gated self-heal trigger only. Read-only detection;
+#          the trigger may start one healer session, which promotes strictly via
+#          npm run restart:looparr. No raw compose repair path is used here.
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 MODE="fix"
 case "${1:-}" in
-  fix|check|timer) MODE="$1" ;;
-  -h|--help) printf 'Usage: scripts/restart-watchdog.sh [fix|check|timer]\n'; exit 0 ;;
-  *) printf 'Usage: scripts/restart-watchdog.sh [fix|check|timer]\n' >&2; exit 2 ;;
+  fix|check|timer|self-heal) MODE="$1" ;;
+  -h|--help) printf 'Usage: scripts/restart-watchdog.sh [fix|check|timer|self-heal]\n'; exit 0 ;;
+  *) printf 'Usage: scripts/restart-watchdog.sh [fix|check|timer|self-heal]\n' >&2; exit 2 ;;
 esac
 
 LOG_FILE="${LOOPARR_WATCHDOG_LOG:-$ROOT/logs/watchdog.log}"
@@ -43,6 +46,13 @@ mkdir -p "$(dirname "$LOG_FILE")"
 log() {
   printf '[%s] [looparr-watchdog] %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" | tee -a "$LOG_FILE"
 }
+
+# The self-heal path is deliberately separate from the legacy fix path: it never
+# calls raw compose and never changes the watchdog unit result.
+if [[ "$MODE" == "self-heal" ]]; then
+  node "$ROOT/scripts/self-heal-trigger.js" "${@:2}" || true
+  exit 0
+fi
 
 # timer mode owns cycle counting, exit-75 normalization, and the every-5th
 # review. It delegates the mutate pass to `restart-watchdog.sh fix` under the
@@ -64,6 +74,11 @@ run_timer_mode() {
   bash "$ROOT/scripts/restart-lock.sh" bash "$ROOT/scripts/restart-watchdog.sh" fix
   fix_status=$?
   set -e
+
+  # Marker-gated recovery only. Non-fatal by design: the trigger may start one
+  # healer session, which promotes through npm run restart:looparr; no raw
+  # compose repair is used by this path. Never changes the unit result.
+  node "$ROOT/scripts/self-heal-trigger.js" || true
 
   if [[ "$fix_status" -eq 75 ]]; then
     log "busy: restarting/promotion lock held; skipping this cycle"
