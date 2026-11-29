@@ -227,13 +227,16 @@ function remotePidPath(runKey) {
 // CLI process itself and cancel can signal the whole tree. requireMount guards
 // a dropped sshfs mount: without it the run would edit an empty directory that
 // looks like the project.
-function remoteRunScript({ host, cwd, command, args, runKey }) {
+function remoteRunScript({ host, cwd, command, args, runKey, envFile = '' }) {
   const steps = [];
   if (host.requireMount) {
     steps.push(`mountpoint -q -- ${shellQuote(host.projectsRoot)} || { printf 'LOOPARR_MOUNT_MISSING %s\\n' ${shellQuote(host.projectsRoot)} >&2; exit 97; }`);
   }
   steps.push('mkdir -p "$HOME/.looparr"');
   steps.push(`cd ${shellQuote(cwd)} || { printf 'LOOPARR_CWD_MISSING %s\\n' ${shellQuote(cwd)} >&2; exit 97; }`);
+  if (envFile) {
+    steps.push(`if [ -f ${shellQuote(envFile)} ]; then set -a; . ${shellQuote(envFile)}; set +a; fi`);
+  }
   steps.push(`printf '%s' "$$" > ${remotePidPath(runKey)}`);
   steps.push(`exec ${shellQuote(command)}${args.length ? ` ${args.map(shellQuote).join(' ')}` : ''}`);
   return steps.join('\n');
@@ -490,7 +493,7 @@ function getAttachFlag() {
   return attachFlag;
 }
 
-async function ensureServer() {
+async function ensureServer(env = process.env) {
   if (serverPromise) {
     try {
       const cached = await serverPromise;
@@ -513,7 +516,7 @@ async function ensureServer() {
       }
       const child = spawn(opencodeBin, ['serve', '--port', String(candidate)], {
         cwd: REPO_ROOT,
-        env: process.env,
+        env,
         shell: false,
         stdio: ['ignore', 'pipe', 'pipe']
       });
@@ -558,6 +561,13 @@ async function ensureServer() {
 function frame(res, value) {
   if (res.destroyed || res.writableEnded) return;
   res.write(`${JSON.stringify(value)}\n`);
+}
+
+function bridgeOpenRouterKey(payload, host) {
+  if (!payload || host.transport === 'ssh') return '';
+  const key = typeof payload.openrouterApiKey === 'string' ? payload.openrouterApiKey.trim() : '';
+  if (!key || key.length > 256 || /[\r\n]/.test(key)) return '';
+  return key;
 }
 
 function validateRun(payload) {
@@ -613,7 +623,8 @@ function validateRun(payload) {
     runKey: payload.runKey,
     projectId,
     sessionId,
-    sessionInvalid
+    sessionInvalid,
+    openrouterApiKey: bridgeOpenRouterKey(payload, host)
   };
 }
 
@@ -931,6 +942,14 @@ async function handleRun(req, res) {
   }
 
   const remote = payload.host.transport === 'ssh';
+  const openrouterApiKey = payload.openrouterApiKey || '';
+  delete payload.openrouterApiKey;
+  const childEnv = { ...process.env };
+  if (remote) {
+    delete childEnv.OPENROUTER_API_KEY;
+  } else if (openrouterApiKey) {
+    childEnv.OPENROUTER_API_KEY = openrouterApiKey;
+  }
   let command;
   let args;
   let sessionCapture = null;
@@ -962,7 +981,7 @@ async function handleRun(req, res) {
   } else {
     let serverUrl;
     try {
-      serverUrl = await ensureServer();
+      serverUrl = await ensureServer(childEnv);
     } catch (error) {
       return sendJson(res, 500, { error: error.message });
     }
@@ -1012,20 +1031,23 @@ async function handleRun(req, res) {
         cwd: payload.remoteCwd,
         command,
         args,
-        runKey: payload.runKey
+        runKey: payload.runKey,
+        envFile: payload.runner === 'opencode'
+          ? `${String(payload.remoteCwd).replace(/\/+$/, '')}/.env.openrouter-${payload.host.name}`
+          : ''
       });
       // ConnectionAttempts rides out the flaky link to smolpp-ai (the host is
       // reached over wifi/mDNS and drops the first TCP connect often).
       child = spawn('ssh', [...sshArgs(payload.host, { attempts: 3 }), `${payload.host.user}@${payload.host.address}`, script], {
         cwd: projectsRoot,
-        env: process.env,
+        env: childEnv,
         shell: false,
         stdio: ['ignore', 'pipe', 'pipe']
       });
     } else {
       child = spawn(command, args, {
         cwd: payload.cwd,
-        env: process.env,
+        env: childEnv,
         shell: false,
         stdio: ['ignore', 'pipe', 'pipe']
       });

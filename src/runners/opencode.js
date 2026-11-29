@@ -185,6 +185,14 @@ function buildCommand({ prompt, cwd, url = SERVER_URL, files = [], model = '', r
     const payload = { runner: 'opencode', prompt, cwd, files, url, model, runKey, projectId, phase, task };
     if (normalizedSessionId) payload.sessionId = normalizedSessionId;
     if (host) payload.host = host;
+    // Bridge runs on the executor host. Carry the local key only for local runs;
+    // ssh hosts source their own key file and must never receive this one.
+    const openrouterApiKey = typeof process.env.OPENROUTER_API_KEY === 'string'
+      ? process.env.OPENROUTER_API_KEY.trim()
+      : '';
+    if (openrouterApiKey && (!host || host === 'local')) {
+      payload.openrouterApiKey = openrouterApiKey;
+    }
     return {
       command: process.execPath,
       args: [BRIDGE_CLIENT],
