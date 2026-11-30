@@ -420,10 +420,37 @@ app.post('/api/release', (req, res) => {
 // Card payload for native clients (the iOS Scriptable widget). Labels, colors
 // and the retry countdown are built here so an installed widget follows card
 // changes without a script re-copy.
-app.get('/api/widget', (req, res) => {
+app.get('/api/widget', async (req, res) => {
   const raw = req.query?.project ?? req.query?.name ?? req.query?.path ?? '';
   const needle = typeof raw === 'string' ? raw : '';
-  const payload = widgetPayload.buildPayload(engine.getState().projects, { project: needle });
+  const state = engine.getState();
+
+  // The widget mirrors the Home page, so it needs the same host health and
+  // build queue sources. Both relays are best-effort: a missing executor still
+  // renders the card and home sections with unknown/down host data.
+  const [hostsResult, buildsResult] = await Promise.allSettled([
+    authExecutorFetch('/hosts'),
+    relayBuildExecutor('/builds')
+  ]);
+  const reported = hostsResult.status === 'fulfilled' && hostsResult.value.ok
+    && hostsResult.value.body && Array.isArray(hostsResult.value.body.hosts)
+    ? hostsResult.value.body.hosts
+    : [];
+  const healthByName = new Map();
+  for (const host of reported) {
+    if (host && host.name) healthByName.set(host.name, host.health || {});
+  }
+  const hosts = hostsLib.readHosts().list.map((host) => ({
+    name: host.name,
+    label: host.label,
+    health: healthByName.get(host.name) || { ok: null }
+  }));
+  const builds = buildsResult.status === 'fulfilled' && buildsResult.value.status === 200
+    && buildsResult.value.body && !buildsResult.value.body.error
+    ? buildsResult.value.body
+    : {};
+
+  const payload = widgetPayload.buildPayload(state.projects, { project: needle, hosts, builds });
   if (!payload.project && needle.trim()) return fail(res, 404, 'Project not found');
   res.set('Cache-Control', 'no-store');
   return res.json(payload);

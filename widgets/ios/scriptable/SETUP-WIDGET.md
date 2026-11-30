@@ -5,7 +5,7 @@ contains the card layout rules that change most often.
 
 | File | What it is |
 | --- | --- |
-| `looparr-meta-widget.js` | **Recommended.** Thin client: fetches `GET /api/widget` and renders whatever card the server describes. |
+| `looparr-meta-widget.js` | **Recommended.** Homepage-shaped client: fetches `GET /api/widget` and renders the server's Host Status, combos, host usage, host status, and build queue. Use the largest iOS widget size. |
 | `looparr-widget.js` | Standalone v8 widget. Keeps its own status/color map and reads `/api/state`; use it if you want a script that does not depend on the payload route. |
 
 ## Endpoint
@@ -41,6 +41,38 @@ GET /api/widget?project=<id|name|path>
     "iconVersion": "a1b2c3",
     "href": "/"
   },
+  "home": {
+    "active": 1,
+    "statusText": "1 active",
+    "hosts": [
+      {
+        "name": "local",
+        "label": "pi-docker (local)",
+        "status": "ok",
+        "usage": [
+          { "label": "cpu", "value": 42, "known": true, "text": "cpu 42%" }
+        ],
+        "combos": [
+          {
+            "projectName": "looparr",
+            "model": "opencode/big-pickle",
+            "phase": "Implement",
+            "task": "Update the widget",
+            "badge": { "label": "Implement", "bg": "#12372A", "text": "#34D399", "dot": "#34D399" }
+          }
+        ]
+      }
+    ],
+    "hostStatus": [
+      { "name": "local", "label": "pi-docker (local)", "status": "ok" }
+    ],
+    "builds": {
+      "statusText": "building looparr · 1 queued",
+      "rows": [
+        { "id": "b-1", "project": "looparr", "status": "running", "elapsed": "1m" }
+      ]
+    }
+  },
   "projects": [
     { "id": "looparr", "name": "looparr", "path": "/home/me/ai-projects/looparr", "status": "rateLimited", "label": "Rate Limited" }
   ]
@@ -54,6 +86,14 @@ Rules worth knowing:
 - **Labels and colors are server-owned.** Editing `STATUS_STYLES` in
   `src/widget-payload.js` changes the widget on the next refresh; nothing is
   re-copied to the phone.
+- **`home` mirrors the dashboard's Home page.** It contains only active combos
+  grouped by host (idle and awaiting-slot projects are excluded), that host's
+  temp/cpu/mem/swap/drive bars, all configured host statuses, and queued or
+  running builds. The route relays `/api/hosts` and `/api/builds` itself; the
+  widget does not start extra pollers.
+- **The largest iOS widget is assumed.** The script caps the view at three host
+  groups, four combos per host, and three build rows so the build section stays
+  visible.
 - **`retryInSeconds` is computed on the server**, so device clock skew does not
   affect the countdown.
 - **`runner.active`** is true only while a model is actually running a step,
@@ -68,9 +108,10 @@ Rules worth knowing:
 2. Set `BASE_URL` at the top. The default is the Tailscale hostname
    (`https://looparr.tail0307d.ts.net`); use `http://<host>:<port>` on a plain
    LAN or tunnel.
-3. Add a Scriptable widget to the home screen and choose this script.
-4. Optional: set **Widget Parameter** to a project id, name, or full path. Leave
-   it empty to follow whichever project is running.
+3. Add a Scriptable widget to the home screen, choose this script, and use the
+   largest widget size. Empty parameter shows the Home overview.
+4. Optional: set **Widget Parameter** to a project id, name, or full path to add
+   a compact card for that project above the Home sections.
 5. Run the script inside Scriptable once. In-app, non-widget runs open the
    dashboard instead of building a card.
 
@@ -116,10 +157,11 @@ data, so the widget can trail the dashboard by a few minutes.
 
 ## Adding a field
 
-1. Add it in `buildCard()` (`src/widget-payload.js`).
+1. Add it in `buildCard()` or `buildHome()` (`src/widget-payload.js`).
 2. Render it in `looparr-meta-widget.js` **only if** it is a new visual block.
    New text inside existing blocks needs no script change.
-3. Run `node scripts/test-widget-payload.js` and `npm test`, then
+3. Run `node scripts/test-widget-payload.js`, `node scripts/test-widget-home.js`,
+   and `npm test`, then
    `npm run restart:looparr` so the container serves the new payload.
 
 ## Quick check

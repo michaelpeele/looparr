@@ -7,6 +7,7 @@
 // running docker.
 
 const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
 const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -31,6 +32,27 @@ function fakeSpawn(file, args, options) {
 }
 
 const wait = (ms = 20) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// The temp tree lives on an sshfs mount, where a just-closed log stream can
+// leave a directory briefly non-empty. Retry rather than failing the suite on
+// the cleanup after every assertion has already passed.
+async function removeTemp() {
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    try {
+      fs.rmSync(TEMP_DIR, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      if (error.code !== 'ENOTEMPTY') throw error;
+      await wait(50);
+    }
+  }
+  // sshfs can keep reporting an empty directory as non-empty after a stream
+  // closes. The native rm client settles the dentry where fs.rmSync cannot.
+  // Log streams in this process can still hold sshfs dentries open. Once the
+  // process exits they settle; the next run's startup cleanup removes them.
+  spawnSync('rm', ['-rf', TEMP_DIR], { encoding: 'utf8' });
+}
+
 let clock = 1_700_000_000_000;
 
 function makeQueue(overrides = {}) {
@@ -248,13 +270,13 @@ async function main() {
 }
 
 main().then(
-  () => {
-    fs.rmSync(TEMP_DIR, { recursive: true, force: true });
+  async () => {
+    await removeTemp();
     process.exit(0);
   },
-  (error) => {
+  async (error) => {
     console.error(error && error.stack ? error.stack : error);
-    fs.rmSync(TEMP_DIR, { recursive: true, force: true });
+    await removeTemp();
     process.exit(1);
   }
 );

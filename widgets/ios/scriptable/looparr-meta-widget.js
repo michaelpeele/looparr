@@ -1,16 +1,29 @@
 // looparr-meta-widget
-// Thin Scriptable client. The card, its wording and its colors come from
-// <BASE_URL>/api/widget, so dashboard changes reach this widget without
-// re-copying the script. Widget parameter: project id, name or path; empty
-// follows the running project (then a rate-limited one, then the first).
-// v1
+// Homepage-shaped Scriptable widget. The server's /api/widget payload owns the
+// status labels, active combos, host usage, host status, and build queue, so a
+// dashboard change reaches an installed widget without re-copying this script.
+// Widget parameter: project id, name or path; empty shows the Home overview.
+// v2 — large iOS widget layout: Host Status + Build queue.
 
 const BASE_URL = 'https://looparr.tail0307d.ts.net';
 // Earliest refresh the script asks for. iOS decides the real schedule and
 // budgets roughly 40-70 refreshes a day, so a lower value is not a guarantee.
 const REFRESH_AFTER_MINUTES = 5;
+// The largest iOS widget still has a finite height. Show the most useful rows
+// instead of letting a busy host push the build section off the screen.
+const HOME_HOST_LIMIT = 3;
+const HOME_COMBO_LIMIT = 4;
+const HOME_BUILD_LIMIT = 3;
 const fm = FileManager.local();
 const CACHE_PATH = fm.joinPath(fm.documentsDirectory(), 'looparr-meta-widget.json');
+
+const STATE_COLORS = {
+  ok: { bg: '#12372A', text: '#6EE7B7', dot: '#34D399' },
+  down: { bg: '#3B1D1D', text: '#FCA5A5', dot: '#F87171' },
+  unknown: { bg: '#1E293B', text: '#CBD5E1', dot: '#94A3B8' },
+  running: { bg: '#0C2A44', text: '#38BDF8', dot: '#38BDF8' },
+  queued: { bg: '#3A2E10', text: '#FCD34D', dot: '#FBBF24' }
+};
 
 // The cache only exists after the first successful fetch. Scriptable throws on
 // readString for a missing path, so guard with fileExists instead of relying on
@@ -123,6 +136,32 @@ function addBadge(parent, badge) {
   label.lineLimit = 1;
 }
 
+function stateColor(status) {
+  return STATE_COLORS[status] || STATE_COLORS.unknown;
+}
+
+function addStatusPill(parent, status, label) {
+  const key = stateColor(status) === STATE_COLORS.unknown ? 'unknown' : status;
+  const colors = STATE_COLORS[key];
+  const pill = parent.addStack();
+  pill.layoutHorizontally();
+  pill.spacing = 4;
+  pill.cornerRadius = 7;
+  pill.backgroundColor = new Color(colors.bg);
+  pill.setPadding(2, 6, 2, 6);
+  pill.centerAlignContent();
+
+  const dot = pill.addStack();
+  dot.size = new Size(5, 5);
+  dot.cornerRadius = 2.5;
+  dot.backgroundColor = new Color(colors.dot);
+
+  const text = pill.addText(label || key);
+  text.font = Font.mediumSystemFont(8);
+  text.textColor = new Color(colors.text);
+  text.lineLimit = 1;
+}
+
 function progressGradient(pct) {
   const track = new Color('#2C2C2E');
   const gradient = new LinearGradient();
@@ -175,95 +214,228 @@ function addProgress(w, progress) {
   bar.addSpacer(null);
 }
 
-async function renderCard(w, card, offline) {
-  w.url = BASE_URL + (card.href || '/');
+function addSectionTitle(w, title, meta) {
+  const row = w.addStack();
+  row.layoutHorizontally();
+  row.spacing = 6;
+  row.centerAlignContent();
 
-  const head = w.addStack();
-  head.layoutHorizontally();
-  head.spacing = 10;
-  head.centerAlignContent();
+  const label = row.addText(title);
+  label.font = Font.boldSystemFont(12);
+  label.textColor = Color.white();
+  label.lineLimit = 1;
 
-  addIconTile(head, await loadIcon(card), card);
+  row.addSpacer(null);
+  if (meta) {
+    const note = row.addText(String(meta));
+    note.font = Font.mediumSystemFont(9);
+    note.textColor = new Color('#98989D');
+    note.lineLimit = 1;
+  }
+}
 
-  const info = head.addStack();
-  info.layoutVertically();
-  info.spacing = 3;
+function addUsage(parent, bar) {
+  const row = parent.addStack();
+  row.layoutHorizontally();
+  row.spacing = 5;
+  row.centerAlignContent();
 
-  const name = info.addText(card.name);
-  name.font = Font.boldSystemFont(15);
-  name.textColor = Color.white();
-  name.lineLimit = 1;
-  name.minimumScaleFactor = 0.75;
+  const labelBox = row.addStack();
+  labelBox.size = new Size(68, 10);
+  labelBox.centerAlignContent();
+  const label = labelBox.addText(bar.text || bar.label);
+  label.font = Font.mediumSystemFont(8);
+  label.textColor = new Color(bar.known ? '#AEAEB2' : '#636366');
+  label.lineLimit = 1;
+  label.minimumScaleFactor = 0.7;
 
-  const path = info.addText(card.path);
-  path.font = Font.systemFont(10);
-  path.textColor = new Color('#98989D');
-  path.lineLimit = 1;
-  path.minimumScaleFactor = 0.8;
+  const track = row.addStack();
+  track.layoutHorizontally();
+  track.spacing = 0;
+  track.size = new Size(0, 5);
+  track.cornerRadius = 2.5;
+  track.backgroundColor = new Color('#2C2C2E');
+  track.borderWidth = 1;
+  track.borderColor = new Color('#3A3A3C');
+  track.setPadding(0, 0, 0, 0);
+  if (bar.known) track.backgroundGradient = progressGradient(Number(bar.value) / 100);
+  track.addSpacer(null);
+}
 
-  head.addSpacer(null);
+function renderHome(w, home, offline) {
+  addSectionTitle(w, 'Host Status', (offline ? 'Offline · ' : '') + (home.statusText || 'idle'));
 
-  const statusCol = head.addStack();
-  statusCol.layoutVertically();
-  statusCol.spacing = 3;
-  addBadge(statusCol, card.badge);
-
-  if (card.retryInSeconds > 0) {
-    const retry = statusCol.addText('Retry ' + card.retryInSeconds + 's');
-    retry.font = Font.mediumSystemFont(9);
-    retry.textColor = new Color('#FF9F0A');
-    retry.lineLimit = 1;
+  const hosts = (home.hosts || []).slice(0, HOME_HOST_LIMIT);
+  if (!hosts.length) {
+    const empty = w.addText('No active combos. Start a project to see it here.');
+    empty.font = Font.systemFont(10);
+    empty.textColor = new Color('#98989D');
+    empty.lineLimit = 2;
   }
 
-  if (offline) {
-    const off = statusCol.addText('Offline');
-    off.font = Font.mediumSystemFont(9);
-    off.textColor = new Color('#FF9F0A');
-    off.lineLimit = 1;
+  for (const host of hosts) {
+    const block = w.addStack();
+    block.layoutVertically();
+    block.spacing = 5;
+    block.setPadding(8, 8, 8, 8);
+    block.cornerRadius = 10;
+    block.backgroundColor = new Color('#18181B');
+    block.borderWidth = 1;
+    block.borderColor = new Color('#2C2C2E');
+
+    const head = block.addStack();
+    head.layoutHorizontally();
+    head.spacing = 5;
+    head.centerAlignContent();
+    const name = head.addText(host.label || host.name);
+    name.font = Font.boldSystemFont(11);
+    name.textColor = Color.white();
+    name.lineLimit = 1;
+    name.minimumScaleFactor = 0.7;
+    head.addSpacer(null);
+    addStatusPill(head, host.status, host.status || 'unknown');
+
+    for (const bar of (host.usage || [])) addUsage(block, bar);
+
+    const combos = (host.combos || []).slice(0, HOME_COMBO_LIMIT);
+    for (const combo of combos) {
+      const row = block.addStack();
+      row.layoutHorizontally();
+      row.spacing = 4;
+      row.centerAlignContent();
+
+      const dot = row.addStack();
+      dot.size = new Size(5, 5);
+      dot.cornerRadius = 2.5;
+      dot.backgroundColor = new Color(combo.badge && combo.badge.dot ? combo.badge.dot : '#94A3B8');
+
+      const info = row.addStack();
+      info.layoutVertically();
+      info.spacing = 1;
+      info.size = new Size(96, 20);
+      const project = info.addText(combo.projectName || 'project');
+      project.font = Font.mediumSystemFont(8);
+      project.textColor = new Color('#98989D');
+      project.lineLimit = 1;
+      project.minimumScaleFactor = 0.7;
+      const model = info.addText(combo.model || 'idle');
+      model.font = Font.mediumMonospacedSystemFont(8);
+      model.textColor = new Color('#9BD1FF');
+      model.lineLimit = 1;
+      model.minimumScaleFactor = 0.6;
+
+      const phase = row.addText(combo.phase || 'Idle');
+      phase.font = Font.mediumSystemFont(8);
+      phase.textColor = new Color('#A78BFA');
+      phase.lineLimit = 1;
+      phase.minimumScaleFactor = 0.7;
+      phase.size = new Size(54, 10);
+
+      const task = row.addText(combo.task || 'no current task');
+      task.font = Font.systemFont(9);
+      task.textColor = new Color('#EDEDED');
+      task.lineLimit = 1;
+      task.minimumScaleFactor = 0.7;
+    }
   }
 
-  const task = w.addText(card.currentTask || 'No current task');
-  task.font = Font.systemFont(12);
-  task.textColor = Color.white();
-  task.lineLimit = 2;
+  const configured = (home.hostStatus || []).slice(0, 4);
+  if (configured.length) {
+    const strip = w.addStack();
+    strip.layoutHorizontally();
+    strip.spacing = 4;
+    strip.centerAlignContent();
+    const label = strip.addText('Hosts');
+    label.font = Font.mediumSystemFont(8);
+    label.textColor = new Color('#98989D');
+    for (const host of configured) {
+      const pill = strip.addStack();
+      pill.cornerRadius = 7;
+      pill.backgroundColor = new Color('#1C1C1E');
+      pill.setPadding(2, 5, 2, 5);
+      const text = pill.addText((host.label || host.name) + ' · ' + (host.status || 'unknown'));
+      text.font = Font.mediumSystemFont(8);
+      text.textColor = new Color(stateColor(host.status).text);
+      text.lineLimit = 1;
+      text.minimumScaleFactor = 0.7;
+    }
+  }
 
-  if (card.runner && card.runner.text) {
+  const builds = home.builds || {};
+  addSectionTitle(w, 'Build queue', builds.statusText || 'idle');
+  const jobs = (builds.rows || []).slice(0, HOME_BUILD_LIMIT);
+  if (!jobs.length) {
+    const empty = w.addText('Nothing queued or running.');
+    empty.font = Font.systemFont(10);
+    empty.textColor = new Color('#98989D');
+    empty.lineLimit = 1;
+  }
+  for (const job of jobs) {
     const row = w.addStack();
     row.layoutHorizontally();
     row.spacing = 5;
     row.centerAlignContent();
+    addStatusPill(row, job.status, job.status);
+    const project = row.addText(job.project || job.id || 'job');
+    project.font = Font.mediumSystemFont(9);
+    project.textColor = new Color('#EDEDED');
+    project.lineLimit = 1;
+    project.minimumScaleFactor = 0.7;
+    row.addSpacer(null);
+    const elapsed = row.addText(job.elapsed || '');
+    elapsed.font = Font.mediumMonospacedSystemFont(8);
+    elapsed.textColor = new Color('#98989D');
+    elapsed.lineLimit = 1;
+  }
+}
 
-    const dot = row.addStack();
-    dot.size = new Size(5, 5);
-    dot.cornerRadius = 2.5;
-    dot.backgroundColor = new Color(card.runner.active ? '#34D399' : '#636366');
+async function renderSelected(w, card, offline) {
+  const block = w.addStack();
+  block.layoutVertically();
+  block.spacing = 5;
+  block.setPadding(8, 8, 8, 8);
+  block.cornerRadius = 10;
+  block.backgroundColor = new Color('#18181B');
+  block.borderWidth = 1;
+  block.borderColor = new Color('#2C2C2E');
 
-    const line = row.addText(card.runner.text);
-    line.font = Font.mediumMonospacedSystemFont(10);
+  const head = block.addStack();
+  head.layoutHorizontally();
+  head.spacing = 6;
+  head.centerAlignContent();
+  addIconTile(head, await loadIcon(card), card);
+  const name = head.addText(card.name || card.id || 'project');
+  name.font = Font.boldSystemFont(12);
+  name.textColor = Color.white();
+  name.lineLimit = 1;
+  name.minimumScaleFactor = 0.75;
+  head.addSpacer(null);
+  addBadge(head, card.badge);
+  if (offline) {
+    const note = block.addText('Offline · cached card');
+    note.font = Font.mediumSystemFont(8);
+    note.textColor = new Color('#FF9F0A');
+    note.lineLimit = 1;
+  }
+
+  const task = block.addText(card.currentTask || 'No current task');
+  task.font = Font.systemFont(10);
+  task.textColor = new Color('#EDEDED');
+  task.lineLimit = 2;
+
+  if (card.runner && card.runner.text) {
+    const line = block.addText(card.runner.text);
+    line.font = Font.mediumMonospacedSystemFont(9);
     line.textColor = new Color(card.runner.active ? '#9BD1FF' : '#98989D');
     line.lineLimit = 1;
-    line.minimumScaleFactor = 0.65;
+    line.minimumScaleFactor = 0.7;
   }
 
-  if (card.nextTask) {
-    const next = w.addText('Up next: ' + card.nextTask);
-    next.font = Font.systemFont(10);
-    next.textColor = new Color('#98989D');
-    next.lineLimit = 1;
-  }
-
-  if (card.error) {
-    const err = w.addText(String(card.error).split('\n')[0]);
-    err.font = Font.systemFont(10);
-    err.textColor = new Color('#FF453A');
-    err.lineLimit = 1;
-  }
-
-  addProgress(w, card.progress);
+  addProgress(block, card.progress);
 }
 
 function renderChoose(w, payload, offline) {
-  w.url = BASE_URL;
+  w.url = 'scriptable:///run?scriptName=looparr-picker';
 
   const title = w.addText('Looparr');
   title.font = Font.boldSystemFont(20);
@@ -291,8 +463,8 @@ async function run() {
   const w = new ListWidget();
   w.refreshAfterDate = new Date(Date.now() + REFRESH_AFTER_MINUTES * 60 * 1000);
   w.backgroundColor = new Color('#111114');
-  w.spacing = 8;
-  w.setPadding(14, 14, 14, 14);
+  w.spacing = 6;
+  w.setPadding(12, 12, 12, 12);
 
   const param = String(args.widgetParameter || '').trim();
   const cache = readCache();
@@ -316,8 +488,11 @@ async function run() {
   }
 
   if (payload && payload.project) {
-    await renderCard(w, payload.project, offline);
-  } else {
+    await renderSelected(w, payload.project, offline);
+  }
+  if (payload && payload.home) {
+    renderHome(w, payload.home, offline);
+  } else if (!payload || !payload.project) {
     renderChoose(w, payload, offline);
   }
 

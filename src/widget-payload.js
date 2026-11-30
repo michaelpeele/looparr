@@ -18,6 +18,26 @@ const STATUS_STYLES = {
 const SETUP_STYLE = { label: 'Setup Needed', bg: '#3A2E10', text: '#FCD34D', dot: '#FBBF24' };
 const FALLBACK_STYLE = { label: 'Unknown', bg: '#1E293B', text: '#CBD5E1', dot: '#94A3B8' };
 
+// Phase labels mirror the dashboard's STATUS table. The widget only needs the
+// label, so the server owns this copy just like the status badge styles.
+const PHASE_LABELS = {
+  idle: 'Idle',
+  seed: 'Seed',
+  planQuestions: 'Plan Questions',
+  planWrite: 'Plan Write',
+  waitingAnswer: 'Waiting for Answer',
+  waitingConfirm: 'Plan ready for review',
+  analyze: 'Analyze',
+  implement: 'Implement',
+  paused: 'Paused',
+  rateLimited: 'Rate Limited',
+  done: 'Done',
+  error: 'Error',
+  setup: 'Setup Needed'
+};
+
+const USAGE_FIELDS = ['temp', 'cpu', 'mem', 'swap', 'drive'];
+
 function isPlanSetup(project) {
   return Boolean(project && project.error && String(project.error).indexOf('plan.md:') === 0);
 }
@@ -70,6 +90,106 @@ function pickProject(projects) {
     null;
 }
 
+function phaseLabel(value) {
+  const key = String(value || '');
+  return PHASE_LABELS[key] || (key || 'Idle');
+}
+
+function hostStatus(host) {
+  const ok = host && host.health && host.health.ok;
+  if (ok === true) return 'ok';
+  if (ok === false) return 'down';
+  return 'unknown';
+}
+
+function usageBars(health) {
+  return USAGE_FIELDS.map((key) => {
+    const raw = health ? health[key] : undefined;
+    const known = raw !== undefined && raw !== null && raw !== '' && raw !== 'unknown'
+      && Number.isFinite(Number(raw));
+    const pct = known ? Math.max(0, Math.min(100, Number(raw))) : 0;
+    return {
+      label: key,
+      value: Math.round(pct),
+      known,
+      text: known ? `${key} ${Math.round(pct)}%` : `${key} unknown`
+    };
+  });
+}
+
+function buildElapsed(job) {
+  const seconds = Math.max(0, Math.round((Number(job && job.elapsedMs) || 0) / 1000));
+  return seconds < 90 ? `${seconds}s` : `${Math.round(seconds / 60)}m`;
+}
+
+// The homepage's condensed view: only work actually in flight, grouped by the
+// host doing it, with that host's usage bars and the build queue beside it.
+// Idle and awaiting-slot projects never appear, matching public/app.js.
+function buildHome(projects, options = {}) {
+  const list = Array.isArray(projects) ? projects : [];
+  const hosts = Array.isArray(options.hosts) ? options.hosts : [];
+  const buildData = options.builds && typeof options.builds === 'object' ? options.builds : {};
+  const hostMap = new Map(hosts.map((host) => [String(host.name || ''), host]));
+
+  const active = list.filter((project) => (project.active === true || project.status === 'running')
+    && project.awaitingSlot !== true);
+  const groups = new Map();
+  for (const project of active) {
+    const key = project.activeHost || project.effectiveHost || 'local';
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push({
+      projectId: project.id,
+      projectName: project.name || project.id || '',
+      model: project.activeModel || 'idle',
+      runner: runnerModelText(project),
+      phase: phaseLabel(project.nextPhase),
+      task: project.currentTask || 'no current task',
+      badge: statusStyle(project)
+    });
+  }
+
+  const running = buildData.running;
+  const queued = Number.isInteger(buildData.queued) ? buildData.queued : 0;
+  const statusParts = [running ? `building ${running.project || running.id || 'job'}` : 'idle'];
+  if (queued) statusParts.push(`${queued} queued`);
+  const jobs = Array.isArray(buildData.jobs)
+    ? buildData.jobs.filter((job) => job && (job.status === 'queued' || job.status === 'running'))
+    : [];
+
+  return {
+    active: active.length,
+    statusText: active.length ? `${active.length} active` : 'idle',
+    hosts: Array.from(groups.entries()).map(([name, combos]) => {
+      const host = hostMap.get(name) || {};
+      const status = hostStatus(host);
+      return {
+        name,
+        label: String(host.label || name),
+        status,
+        usage: usageBars(host.health),
+        combos
+      };
+    }),
+    hostStatus: hosts.map((host) => {
+      const status = hostStatus(host);
+      return {
+        name: String(host.name || ''),
+        label: String(host.label || host.name || ''),
+        status
+      };
+    }),
+    builds: {
+      statusText: statusParts.join(' · '),
+      rows: jobs.slice(0, 6).map((job) => ({
+        id: job.id || '',
+        project: job.project || job.id || '',
+        status: job.status,
+        elapsed: buildElapsed(job)
+      }))
+    }
+  };
+}
+
 function buildCard(project, now) {
   const badge = statusStyle(project);
   const total = Number(project.progress && project.progress.total) || 0;
@@ -117,6 +237,7 @@ function buildPayload(projects, options = {}) {
     updatedAt: new Date(now).toISOString(),
     project: selected ? buildCard(selected, now) : null,
     choose: !selected,
+    home: buildHome(list, { hosts: options.hosts, builds: options.builds }),
     projects: list.map((project) => ({
       id: project.id,
       name: project.name || project.id,
@@ -130,10 +251,14 @@ function buildPayload(projects, options = {}) {
 module.exports = {
   STATUS_STYLES,
   buildCard,
+  buildHome,
   buildPayload,
   findProject,
+  hostStatus,
   isPlanSetup,
+  phaseLabel,
   pickProject,
   runnerModelText,
-  statusStyle
+  statusStyle,
+  usageBars
 };
