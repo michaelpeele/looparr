@@ -118,6 +118,25 @@ function fail(res, status, message) {
   return res.status(status).json({ ok: false, error: message });
 }
 
+// The Scriptable client is installed once as a small loader that fetches this
+// file on every refresh, so a layout change in the repository reaches the
+// widget without pasting the whole script into Scriptable again. Reading it
+// from the mounted checkout means a pull is enough; no image rebuild.
+const META_WIDGET_PATH = ['widgets', 'ios', 'scriptable', 'looparr-meta-widget.js'];
+
+app.get('/widgets/looparr-meta-widget.js', (req, res) => {
+  let body;
+  try {
+    body = fs.readFileSync(path.join(releaseRepoRoot(), ...META_WIDGET_PATH), 'utf8');
+  } catch {
+    return fail(res, 404, 'Widget script unavailable');
+  }
+  res.set('Content-Type', 'application/javascript; charset=utf-8');
+  res.set('X-Content-Type-Options', 'nosniff');
+  res.set('Cache-Control', 'no-cache');
+  return res.status(200).send(body);
+});
+
 function findProject(id) {
   return engine.getState().projects.find((project) => project.id === id) || null;
 }

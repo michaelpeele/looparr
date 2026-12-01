@@ -3,7 +3,9 @@
 // status labels, active combos, host usage, host status, and build queue, so a
 // dashboard change reaches an installed widget without re-copying this script.
 // Widget parameter: project id, name or path; empty shows the Home overview.
-// v2 — large iOS widget layout: Host Status + Build queue.
+// v3 — the largest widget is a fixed height, so the card is built to fit one:
+// three host blocks, two usage bars per row, one active combo line per host,
+// and no project card or host pill strip above/below them.
 
 const BASE_URL = 'https://looparr.tail0307d.ts.net';
 // Earliest refresh the script asks for. iOS decides the real schedule and
@@ -12,8 +14,8 @@ const REFRESH_AFTER_MINUTES = 5;
 // The largest iOS widget still has a finite height. Show the most useful rows
 // instead of letting a busy host push the build section off the screen.
 const HOME_HOST_LIMIT = 3;
-const HOME_COMBO_LIMIT = 4;
-const HOME_BUILD_LIMIT = 3;
+const HOME_COMBO_LIMIT = 1;
+const HOME_BUILD_LIMIT = 2;
 const fm = FileManager.local();
 const CACHE_PATH = fm.joinPath(fm.documentsDirectory(), 'looparr-meta-widget.json');
 
@@ -234,32 +236,47 @@ function addSectionTitle(w, title, meta) {
   }
 }
 
-function addUsage(parent, bar) {
-  const row = parent.addStack();
-  row.layoutHorizontally();
-  row.spacing = 5;
-  row.centerAlignContent();
-
+// Usage is the densest part of a host block, so two bars share a row: a fixed
+// label and a flexible track each. That halves the height three hosts need
+// without dropping a metric.
+function addUsageStat(row, bar) {
   const labelBox = row.addStack();
-  labelBox.size = new Size(68, 10);
+  labelBox.size = new Size(26, 9);
   labelBox.centerAlignContent();
   const label = labelBox.addText(bar.text || bar.label);
-  label.font = Font.mediumSystemFont(8);
-  label.textColor = new Color(bar.known ? '#AEAEB2' : '#636366');
+  label.font = Font.mediumSystemFont(7);
+  label.textColor = new Color(bar.known ? '#8E8E93' : '#5A5A5E');
   label.lineLimit = 1;
   label.minimumScaleFactor = 0.7;
 
   const track = row.addStack();
   track.layoutHorizontally();
   track.spacing = 0;
-  track.size = new Size(0, 5);
-  track.cornerRadius = 2.5;
+  track.size = new Size(0, 4);
+  track.cornerRadius = 2;
   track.backgroundColor = new Color('#2C2C2E');
-  track.borderWidth = 1;
-  track.borderColor = new Color('#3A3A3C');
   track.setPadding(0, 0, 0, 0);
   if (bar.known) track.backgroundGradient = progressGradient(Number(bar.value) / 100);
   track.addSpacer(null);
+}
+
+function addUsageGrid(parent, bars) {
+  const grid = parent.addStack();
+  grid.layoutVertically();
+  grid.spacing = 2;
+
+  for (let i = 0; i < bars.length; i += 2) {
+    const row = grid.addStack();
+    row.layoutHorizontally();
+    row.spacing = 4;
+    row.centerAlignContent();
+    addUsageStat(row, bars[i]);
+    row.addSpacer(6);
+    // An odd count leaves a half-width slot: the flexible spacer keeps the lone
+    // track the same length as the paired ones.
+    if (bars[i + 1]) addUsageStat(row, bars[i + 1]);
+    else row.addSpacer(null);
+  }
 }
 
 function renderHome(w, home, offline) {
@@ -268,7 +285,7 @@ function renderHome(w, home, offline) {
   const hosts = (home.hosts || []).slice(0, HOME_HOST_LIMIT);
   if (!hosts.length) {
     const empty = w.addText('No active combos. Start a project to see it here.');
-    empty.font = Font.systemFont(10);
+    empty.font = Font.systemFont(9);
     empty.textColor = new Color('#98989D');
     empty.lineLimit = 2;
   }
@@ -276,8 +293,8 @@ function renderHome(w, home, offline) {
   for (const host of hosts) {
     const block = w.addStack();
     block.layoutVertically();
-    block.spacing = 5;
-    block.setPadding(8, 8, 8, 8);
+    block.spacing = 3;
+    block.setPadding(6, 6, 6, 6);
     block.cornerRadius = 10;
     block.backgroundColor = new Color('#18181B');
     block.borderWidth = 1;
@@ -288,14 +305,14 @@ function renderHome(w, home, offline) {
     head.spacing = 5;
     head.centerAlignContent();
     const name = head.addText(host.label || host.name);
-    name.font = Font.boldSystemFont(11);
+    name.font = Font.boldSystemFont(10);
     name.textColor = Color.white();
     name.lineLimit = 1;
     name.minimumScaleFactor = 0.7;
     head.addSpacer(null);
     addStatusPill(head, host.status, host.status || 'unknown');
 
-    for (const bar of (host.usage || [])) addUsage(block, bar);
+    addUsageGrid(block, host.usage || []);
 
     const combos = (host.combos || []).slice(0, HOME_COMBO_LIMIT);
     for (const combo of combos) {
@@ -311,53 +328,31 @@ function renderHome(w, home, offline) {
 
       const info = row.addStack();
       info.layoutVertically();
-      info.spacing = 1;
-      info.size = new Size(96, 20);
+      info.spacing = 0;
+      info.size = new Size(90, 17);
       const project = info.addText(combo.projectName || 'project');
-      project.font = Font.mediumSystemFont(8);
+      project.font = Font.mediumSystemFont(7);
       project.textColor = new Color('#98989D');
       project.lineLimit = 1;
       project.minimumScaleFactor = 0.7;
       const model = info.addText(combo.model || 'idle');
-      model.font = Font.mediumMonospacedSystemFont(8);
+      model.font = Font.mediumMonospacedSystemFont(7);
       model.textColor = new Color('#9BD1FF');
       model.lineLimit = 1;
       model.minimumScaleFactor = 0.6;
 
       const phase = row.addText(combo.phase || 'Idle');
-      phase.font = Font.mediumSystemFont(8);
+      phase.font = Font.mediumSystemFont(7);
       phase.textColor = new Color('#A78BFA');
       phase.lineLimit = 1;
       phase.minimumScaleFactor = 0.7;
-      phase.size = new Size(54, 10);
+      phase.size = new Size(48, 9);
 
       const task = row.addText(combo.task || 'no current task');
-      task.font = Font.systemFont(9);
+      task.font = Font.systemFont(8);
       task.textColor = new Color('#EDEDED');
       task.lineLimit = 1;
       task.minimumScaleFactor = 0.7;
-    }
-  }
-
-  const configured = (home.hostStatus || []).slice(0, 4);
-  if (configured.length) {
-    const strip = w.addStack();
-    strip.layoutHorizontally();
-    strip.spacing = 4;
-    strip.centerAlignContent();
-    const label = strip.addText('Hosts');
-    label.font = Font.mediumSystemFont(8);
-    label.textColor = new Color('#98989D');
-    for (const host of configured) {
-      const pill = strip.addStack();
-      pill.cornerRadius = 7;
-      pill.backgroundColor = new Color('#1C1C1E');
-      pill.setPadding(2, 5, 2, 5);
-      const text = pill.addText((host.label || host.name) + ' · ' + (host.status || 'unknown'));
-      text.font = Font.mediumSystemFont(8);
-      text.textColor = new Color(stateColor(host.status).text);
-      text.lineLimit = 1;
-      text.minimumScaleFactor = 0.7;
     }
   }
 
@@ -366,7 +361,7 @@ function renderHome(w, home, offline) {
   const jobs = (builds.rows || []).slice(0, HOME_BUILD_LIMIT);
   if (!jobs.length) {
     const empty = w.addText('Nothing queued or running.');
-    empty.font = Font.systemFont(10);
+    empty.font = Font.systemFont(9);
     empty.textColor = new Color('#98989D');
     empty.lineLimit = 1;
   }
@@ -377,13 +372,13 @@ function renderHome(w, home, offline) {
     row.centerAlignContent();
     addStatusPill(row, job.status, job.status);
     const project = row.addText(job.project || job.id || 'job');
-    project.font = Font.mediumSystemFont(9);
+    project.font = Font.mediumSystemFont(8);
     project.textColor = new Color('#EDEDED');
     project.lineLimit = 1;
     project.minimumScaleFactor = 0.7;
     row.addSpacer(null);
     const elapsed = row.addText(job.elapsed || '');
-    elapsed.font = Font.mediumMonospacedSystemFont(8);
+    elapsed.font = Font.mediumMonospacedSystemFont(7);
     elapsed.textColor = new Color('#98989D');
     elapsed.lineLimit = 1;
   }
@@ -463,8 +458,8 @@ async function run() {
   const w = new ListWidget();
   w.refreshAfterDate = new Date(Date.now() + REFRESH_AFTER_MINUTES * 60 * 1000);
   w.backgroundColor = new Color('#111114');
-  w.spacing = 6;
-  w.setPadding(12, 12, 12, 12);
+  w.spacing = 5;
+  w.setPadding(8, 8, 8, 8);
 
   const param = String(args.widgetParameter || '').trim();
   const cache = readCache();
@@ -487,14 +482,22 @@ async function run() {
     offline = true;
   }
 
-  if (payload && payload.project) {
-    await renderSelected(w, payload.project, offline);
-  }
+  // The home payload wins even when a widget parameter names a project: the
+  // large widget has room for the three host blocks and nothing above them.
   if (payload && payload.home) {
     renderHome(w, payload.home, offline);
-  } else if (!payload || !payload.project) {
+  } else if (payload && payload.project) {
+    await renderSelected(w, payload.project, offline);
+  } else {
     renderChoose(w, payload, offline);
   }
+
+  // A widget shorter than its area gets its content centered vertically, which
+  // shows up as a blank band above the first block. Pin the card to the top:
+  // the alignment call where the runtime has it, and a trailing flexible spacer
+  // so any leftover height collects below the content either way.
+  if (typeof w.topAlignContent === 'function') w.topAlignContent();
+  w.addSpacer(null);
 
   if (config.runsInWidget) {
     Script.setWidget(w);
