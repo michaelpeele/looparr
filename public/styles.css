@@ -281,10 +281,17 @@ a { color: var(--accent); }
 .home-host-head {
   grid-area: head;
   display: grid;
-  grid-template-columns: minmax(0, 150px) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 300px) minmax(0, 1fr);
   gap: 12px;
   align-items: center;
   min-width: 0;
+}
+.home-host-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
 }
 .home-host-name {
   font-size: 12px;
@@ -297,6 +304,22 @@ a { color: var(--accent); }
 .home-host-name.host-ok { color: #4ade80; }
 .home-host-name.host-down { color: #fca5a5; }
 .home-host-name.host-unknown { color: var(--muted); }
+.home-host-state {
+  flex: 0 0 auto;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.4;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-soft);
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.home-host-state.state-working { color: #4ade80; border-color: rgba(74, 222, 128, 0.5); background: rgba(74, 222, 128, 0.12); }
+.home-host-state.state-idle { color: var(--muted); border-color: var(--border-soft); background: rgba(148, 163, 184, 0.1); }
+.home-host-state.state-rate-limited { color: #fbbf24; border-color: rgba(251, 191, 36, 0.5); background: rgba(251, 191, 36, 0.12); }
+.home-host-state.state-error { color: #fca5a5; border-color: rgba(252, 165, 165, 0.5); background: rgba(252, 165, 165, 0.12); }
 .home-host-bars {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
@@ -341,6 +364,8 @@ a { color: var(--accent); }
   display: block;
 }
 .home-combo-task.muted { color: var(--muted); font-style: italic; }
+.home-combo-empty { background: rgba(14, 23, 38, 0.4); border-style: dashed; }
+.home-combo-empty .home-combo-task { font-style: italic; }
 .home-combo-task .task-detail-text { font-size: 12px; color: var(--muted); }
 .home-combo-task .task-expand-toggle {
   width: 24px;

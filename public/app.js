@@ -1845,6 +1845,25 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
       + '</div>';
   }
 
+  // Compact "retry in 4m" style text for a host's rate-limit placeholder.
+  function formatRemaining(ms) {
+    const total = Math.max(0, Math.round((Number(ms) || 0) / 1000));
+    if (total < 60) return `${total}s`;
+    const mins = Math.round(total / 60);
+    return mins < 60 ? `${mins}m` : `${Math.round(mins / 60)}h`;
+  }
+
+  // One work-state badge per host, distinct from the health (ok/down/unknown)
+  // coloring. Kept separate so a healthy host with an idle executor is not
+  // mistaken for down, and an errored host is distinguishable from a
+  // rate-limited one.
+  const WORK_STATE_META = {
+    working: { label: 'Working', cls: 'state-working' },
+    idle: { label: 'Idle', cls: 'state-idle' },
+    rateLimited: { label: 'Rate Limited', cls: 'state-rate-limited' },
+    error: { label: 'Error', cls: 'state-error' }
+  };
+
   function renderHomeBuilds() {
     // Home uses the same build card as Projects: tabs, hide-all, log, and cancel
     // share one view/hide state. Only the panel span differs, not the rows.
@@ -1858,69 +1877,164 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
       const coolingById = rotation.cooling || {};
       const coolingByHost = rotation.hosts || {};
       const modelCooling = (id, hostKey) => {
+        if (!id) return false;
         const byHost = coolingByHost[hostKey] || {};
         const raw = Math.max(Number(byHost[id]) || 0, Number(coolingById[id]) || 0);
         return raw > Date.now();
       };
-      // Only work actually in flight with an attached, non-cooled model.
-      // Rate-limited models stay out until their backoff window ends.
-      const active = projects.filter((project) => (project.active === true || project.status === 'running')
-        && project.awaitingSlot !== true
-        && project.status !== 'rateLimited'
-        && project.activeModel
-        && !modelCooling(project.activeModel, project.activeHost || project.effectiveHost || 'local'));
-      if (!active.length) {
-        dom.homeCombos.innerHTML = '<p class="muted">No active models. Running work appears here.</p>';
-      } else {
-        // Group the active projects by the host doing the work so each host
-        // renders one condensed block with its own usage bars and aligned rows.
-        const groups = new Map();
-        for (const project of active) {
-          const key = project.activeHost || project.effectiveHost || 'local';
-          if (!groups.has(key)) groups.set(key, []);
-          groups.get(key).push(project);
+      const coolingUntil = (id, hostKey) => {
+        const byHost = coolingByHost[hostKey] || {};
+        return Math.max(Number(byHost[id]) || 0, Number(coolingById[id]) || 0);
+      };
+
+      // Every configured host always renders, even with no active work. Before
+      // the /api/hosts payload arrives, fall back to one local row so the panel
+      // is never blank.
+      const configuredHosts = (app.hosts && app.hosts.length)
+        ? app.hosts
+        : [{ name: app.hostDefault || 'local', label: app.hostDefault || 'local', health: null }];
+      const hostMap = new Map(configuredHosts.map((host) => [host.name, host]));
+      const hostOrder = configuredHosts.map((host) => host.name);
+
+      // Map projects to host keys: activeHost for work in flight, otherwise the
+      // effective host list, otherwise local. A host referenced by a project but
+      // missing from the configured list is appended so no work is dropped.
+      const projectHostKeys = (project) => {
+        if (project.activeHost) return [project.activeHost];
+        const effective = project.effectiveHosts?.length
+          ? project.effectiveHosts
+          : (project.effectiveHost ? [project.effectiveHost] : []);
+        return effective.length ? effective : ['local'];
+      };
+      for (const project of projects) {
+        for (const key of projectHostKeys(project)) {
+          if (!hostMap.has(key)) {
+            hostMap.set(key, { name: key, label: key, health: null });
+            hostOrder.push(key);
+          }
         }
-        const hostMap = new Map((app.hosts || []).map((host) => [host.name, host]));
-        dom.homeCombos.innerHTML = [...groups.entries()].map(([hostKey, hostProjects]) => {
-          const host = hostMap.get(hostKey) || {};
-          const health = host.health || {};
-          const hostLabel = hostLabelFor(hostKey);
-          const hostStatus = health.ok === true ? 'ok' : health.ok === false ? 'down' : 'unknown';
-          const rows = hostProjects.map((project) => {
-            const model = project.activeModel;
-            const phaseInfo = statusInfo(project);
-            const taskId = `home-task-${encodeURIComponent(String(project.id || hostKey))}`;
-            const task = project.currentTask
-              ? `<span class="task-detail-wrap home-combo-task" data-project-id="${esc(project.id || '')}" data-task-field="current">`
-                + `<span class="task-detail-text task-detail-clamped" id="${taskId}">${esc(project.currentTask)}</span>`
-                + `<button class="task-expand-toggle" type="button" aria-controls="${taskId}" aria-expanded="false" aria-label="Expand current task" title="Expand current task" hidden>▼</button>`
-                + '</span>'
-              : '<span class="home-combo-task muted">no current task</span>';
-            return `<div class="home-combo">`
-              + `<span class="home-combo-model" title="${esc(model)}">${esc(model)}</span>`
-              + `<span class="badge ${phaseInfo.cls} home-combo-phase" title="${esc(phaseInfo.label)}">${esc(phaseInfo.label)}</span>`
-              + task
-              + '</div>';
-          }).join('');
-          return `<div class="home-host-group">`
-            + `<div class="home-host-head">`
-            + `<span class="home-host-name host-${hostStatus}" title="${esc(hostLabel)} · ${esc(hostStatus)}">${esc(hostLabel)} · ${esc(hostStatus)}</span>`
-            + `<div class="home-host-bars">`
-            + usageBar('temp', health.temp)
-            + usageBar('cpu', health.cpu)
-            + usageBar('mem', health.mem)
-            + usageBar('swap', health.swap)
-            + usageBar('drive', health.drive)
-            + '</div>'
-            + '</div>'
-            + `<div class="home-host-rows">${rows}</div>`
+      }
+
+      // Projects mapped to each host drive the error/rate-limit work state.
+      const mappedByHost = new Map(hostOrder.map((key) => [key, []]));
+      for (const project of projects) {
+        for (const key of projectHostKeys(project)) {
+          if (!mappedByHost.has(key)) mappedByHost.set(key, []);
+          mappedByHost.get(key).push(project);
+        }
+      }
+
+      // Active rows: only work actually in flight with an attached, non-cooled
+      // model. Rate-limited, awaiting-slot, and idle projects stay hidden as
+      // rows; the host itself is still shown.
+      const activeByHost = new Map(hostOrder.map((key) => [key, []]));
+      for (const project of projects) {
+        const isActive = (project.active === true || project.status === 'running')
+          && project.awaitingSlot !== true
+          && project.status !== 'rateLimited'
+          && project.activeModel;
+        if (!isActive) continue;
+        const key = project.activeHost || project.effectiveHost || 'local';
+        if (modelCooling(project.activeModel, key)) continue;
+        if (!activeByHost.has(key)) activeByHost.set(key, []);
+        activeByHost.get(key).push(project);
+      }
+
+      let activeCount = 0;
+      const groups = hostOrder.map((hostKey) => {
+        const host = hostMap.get(hostKey) || {};
+        const health = host.health || {};
+        const hostLabel = hostLabelFor(hostKey);
+        // Health is independent of work state: ok / down / unknown. A healthy
+        // host whose executor relay is unavailable stays unknown, never down.
+        const healthState = health.ok === true ? 'ok' : health.ok === false ? 'down' : 'unknown';
+        const healthDetail = health.detail ? String(health.detail) : '';
+        const nameTitle = healthDetail
+          ? `${hostLabel} · ${healthState} · ${healthDetail}`
+          : `${hostLabel} · ${healthState}`;
+
+        const rows = activeByHost.get(hostKey) || [];
+        activeCount += rows.length;
+        const mapped = mappedByHost.get(hostKey) || [];
+
+        // Work state precedence: working > error > rateLimited > idle. One badge
+        // per host, no duplicate counting, and cooldown checks scoped to this
+        // host so a model cooling elsewhere never leaks in.
+        let workState = 'idle';
+        let placeholderLabel = 'Idle';
+        let placeholderDetail = 'no active work';
+        if (rows.length) {
+          workState = 'working';
+        } else {
+          const errored = mapped.find((project) => project.status === 'error' || project.error);
+          const rateLimited = mapped.some((project) => project.status === 'rateLimited'
+            || (project.activeModel && modelCooling(project.activeModel, hostKey)));
+          if (errored) {
+            workState = 'error';
+            const rawError = String(errored.error || 'step failed');
+            placeholderLabel = 'Error';
+            placeholderDetail = rawError.length > 180 ? `${rawError.slice(0, 180)}…` : rawError;
+          } else if (rateLimited) {
+            workState = 'rateLimited';
+            placeholderLabel = 'Rate Limited';
+            let until = 0;
+            for (const project of mapped) {
+              if (project.activeModel) until = Math.max(until, coolingUntil(project.activeModel, hostKey));
+            }
+            const remaining = until - Date.now();
+            placeholderDetail = remaining > 0 ? `retry in ${formatRemaining(remaining)}` : 'backoff active';
+          }
+        }
+        const workMeta = WORK_STATE_META[workState] || WORK_STATE_META.idle;
+
+        const rowsHtml = rows.map((project) => {
+          const model = project.activeModel;
+          const phaseInfo = statusInfo(project);
+          const taskId = `home-task-${encodeURIComponent(String(project.id || hostKey))}`;
+          const task = project.currentTask
+            ? `<span class="task-detail-wrap home-combo-task" data-project-id="${esc(project.id || '')}" data-task-field="current">`
+              + `<span class="task-detail-text task-detail-clamped" id="${taskId}">${esc(project.currentTask)}</span>`
+              + `<button class="task-expand-toggle" type="button" aria-controls="${taskId}" aria-expanded="false" aria-label="Expand current task" title="Expand current task" hidden>▼</button>`
+              + '</span>'
+            : '<span class="home-combo-task muted">no current task</span>';
+          return `<div class="home-combo">`
+            + `<span class="home-combo-model" title="${esc(model)}">${esc(model)}</span>`
+            + `<span class="badge ${phaseInfo.cls} home-combo-phase" title="${esc(phaseInfo.label)}">${esc(phaseInfo.label)}</span>`
+            + task
             + '</div>';
         }).join('');
-        for (const button of dom.homeCombos.querySelectorAll('.task-expand-toggle')) bindTaskToggle(button);
-        syncAllTaskExpansion();
-      }
+
+        // No active rows: one aligned placeholder row. It carries no task toggle
+        // and no data-project-id so idle/awaiting-slot work stays hidden.
+        const placeholder = `<div class="home-combo home-combo-empty">`
+          + '<span class="home-combo-model muted">—</span>'
+          + `<span class="badge ${STATUS[workState]?.[1] || 'idle'} home-combo-phase">${esc(placeholderLabel)}</span>`
+          + `<span class="home-combo-task muted">${esc(placeholderDetail)}</span>`
+          + '</div>';
+
+        return `<div class="home-host-group">`
+          + `<div class="home-host-head">`
+          + `<div class="home-host-title">`
+          + `<span class="home-host-name host-${healthState}" title="${esc(nameTitle)}">${esc(hostLabel)} · ${esc(healthState)}</span>`
+          + `<span class="home-host-state ${workMeta.cls}">${esc(workMeta.label)}</span>`
+          + '</div>'
+          + `<div class="home-host-bars">`
+          + usageBar('temp', health.temp)
+          + usageBar('cpu', health.cpu)
+          + usageBar('mem', health.mem)
+          + usageBar('swap', health.swap)
+          + usageBar('drive', health.drive)
+          + '</div>'
+          + '</div>'
+          + `<div class="home-host-rows">${rowsHtml || placeholder}</div>`
+          + '</div>';
+      }).join('');
+
+      dom.homeCombos.innerHTML = groups || '<p class="muted">No hosts configured.</p>';
+      for (const button of dom.homeCombos.querySelectorAll('.task-expand-toggle')) bindTaskToggle(button);
+      syncAllTaskExpansion();
       if (dom.homeCombosStatus) {
-        dom.homeCombosStatus.textContent = active.length ? `${active.length} active` : 'idle';
+        dom.homeCombosStatus.textContent = `${hostOrder.length} hosts · ${activeCount} active`;
       }
     }
     renderHomeBuilds();
