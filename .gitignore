@@ -1,9 +1,12 @@
 node_modules/
 config.json
 .env
+.env.*
+!.env.example
 .looparr/
 npm-debug.log*
 *.log
+logs/
 .DS_Store
 data/*
 !data/.gitkeep
@@ -11,3 +14,7 @@ looparr-tailscale-data/
 .playwright-mcp/
 screenshots/
 data/logs/
+
+# Throwaway sandboxes and accessibility dumps from local test runs
+.tmp-*/
+looparr-*.yml
