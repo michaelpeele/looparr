@@ -1232,10 +1232,16 @@ app.get('/api/auth/clients', (req, res) => {
   const state = engine.getState();
   const blocked = Array.isArray(state.authFailures) ? state.authFailures : [];
   const { token } = authExecutorConfig();
+  const hostLabels = new Map(
+    (hostsLib.readHosts().list || []).map((host) => [host.name, host.label || host.name])
+  );
   const clients = blocked.map((failure) => {
     const meta = AUTH_CLIENTS[failure.runnerId] || { name: failure.runnerLabel || failure.runnerId, detail: '' };
+    const host = failure.host || hostsLib.LOCAL_HOST;
     return {
       runnerId: failure.runnerId,
+      host,
+      hostLabel: failure.hostLabel || hostLabels.get(host) || host,
       name: meta.name,
       detail: meta.detail,
       method: meta.method || '',
@@ -1250,7 +1256,8 @@ app.get('/api/auth/clients', (req, res) => {
 app.post('/api/auth/:runner/login', async (req, res) => {
   const runner = String(req.params.runner || '').toLowerCase();
   if (!authClientKnown(runner)) return fail(res, 404, 'Unknown auth client');
-  const relay = await authExecutorFetch(`/auth/${encodeURIComponent(runner)}/login`, { method: 'POST', body: {} });
+  const host = req.body && typeof req.body.host === 'string' ? req.body.host : '';
+  const relay = await authExecutorFetch(`/auth/${encodeURIComponent(runner)}/login`, { method: 'POST', body: host ? { host } : {} });
   if (!relay.ok) return fail(res, relay.status, relay.error);
   if (relay.status >= 400 || !relay.body) {
     return fail(res, relay.status || 502, (relay.body && relay.body.error) || 'Host executor rejected the sign-in request');
@@ -1261,7 +1268,9 @@ app.post('/api/auth/:runner/login', async (req, res) => {
 app.get('/api/auth/:runner/status', async (req, res) => {
   const runner = String(req.params.runner || '').toLowerCase();
   if (!authClientKnown(runner)) return fail(res, 404, 'Unknown auth client');
-  const relay = await authExecutorFetch(`/auth/${encodeURIComponent(runner)}/status`);
+  const host = req.query && typeof req.query.host === 'string' ? req.query.host : '';
+  const query = host ? `?host=${encodeURIComponent(host)}` : '';
+  const relay = await authExecutorFetch(`/auth/${encodeURIComponent(runner)}/status${query}`);
   if (!relay.ok) return fail(res, relay.status, relay.error);
   if (relay.status >= 400 || !relay.body) {
     return fail(res, relay.status || 502, (relay.body && relay.body.error) || 'Host executor rejected the status request');
@@ -1272,12 +1281,31 @@ app.get('/api/auth/:runner/status', async (req, res) => {
 app.post('/api/auth/:runner/cancel', async (req, res) => {
   const runner = String(req.params.runner || '').toLowerCase();
   if (!authClientKnown(runner)) return fail(res, 404, 'Unknown auth client');
-  const relay = await authExecutorFetch(`/auth/${encodeURIComponent(runner)}/cancel`, { method: 'POST', body: {} });
+  const host = req.body && typeof req.body.host === 'string' ? req.body.host : '';
+  const relay = await authExecutorFetch(`/auth/${encodeURIComponent(runner)}/cancel`, { method: 'POST', body: host ? { host } : {} });
   if (!relay.ok) return fail(res, relay.status, relay.error);
   if (relay.status >= 400 || !relay.body) {
     return fail(res, relay.status || 502, (relay.body && relay.body.error) || 'Host executor rejected the cancel request');
   }
   return res.status(200).json(relay.body);
+});
+
+// The browser calls this after the executor reports `authorized`. The persisted
+// block is cleared only on that verified success, and only for the (runner, host)
+// pair, so a second host's block and the card survive.
+app.post('/api/auth/:runner/complete', async (req, res) => {
+  const runner = String(req.params.runner || '').toLowerCase();
+  if (!authClientKnown(runner)) return fail(res, 404, 'Unknown auth client');
+  const host = req.body && typeof req.body.host === 'string' ? req.body.host : '';
+  const query = host ? `?host=${encodeURIComponent(host)}` : '';
+  const relay = await authExecutorFetch(`/auth/${encodeURIComponent(runner)}/status${query}`);
+  if (!relay.ok) return fail(res, relay.status, relay.error);
+  if (relay.status >= 400 || !relay.body) {
+    return fail(res, relay.status || 502, (relay.body && relay.body.error) || 'Host executor rejected the completion request');
+  }
+  const cleared = relay.body.state === 'authorized';
+  if (cleared) engine.authFailures.clear(runner, host || hostsLib.LOCAL_HOST);
+  return res.json({ ok: true, cleared });
 });
 
 app.get('/api/env-settings', (req, res) => {

@@ -500,9 +500,9 @@ function pickRunner(project, phase, list, host = '') {
     const index = (start + offset) % list.length;
     const runner = getRunner(list[index]);
     if (!runner) continue;
-    if (authFailures.isBlocked(runner.id)) {
+    if (authFailures.isBlocked(runner.id, host)) {
       authBlocked = authBlocked || { id: runner.id, runner };
-      appendLog(project.id, 'system', `Skipping ${runner.label}: auth required.`);
+      appendLog(project.id, 'system', `Skipping ${runner.label}${host ? ` on ${host}` : ''}: auth required.`);
       continue;
     }
     const models = modelsFor(project, phase, runner);
@@ -566,7 +566,7 @@ function hostHasFreeCombo(project, phase, host) {
   for (const runnerId of runnerList) {
     const runner = getRunner(runnerId);
     if (!runner) continue;
-    if (authFailures.isBlocked(runner.id)) continue;
+    if (authFailures.isBlocked(runner.id, host)) continue;
     const models = modelsFor(project, phase, runner);
     for (const model of models) {
       if (!activeCombos.has(comboKey(host, runner.id, model))) {
@@ -2707,6 +2707,24 @@ function scheduleTransientTransportContinue(project, rt, phase, task, runner) {
   rateLimitRetry(project, rt, cooldown);
   return true;
 }
+function recordAuthFailure(project, rt, phase, code, runner) {
+  if (code === 0 || phase === RECOVER_PHASE || !runner) return false;
+  if (!authFailures.detect(rt.stepOutput)) return false;
+  const host = rt.activeHost || hostsLib.LOCAL_HOST;
+  const message = authFailures.extractMessage(rt.stepOutput) || `${phase} step exited with code ${code}`;
+  authFailures.record(runner.id, {
+    runnerLabel: runner.label || runner.id,
+    message,
+    hint: authFailures.hintFor(runner.id)
+  }, host);
+  appendLog(project.id, 'system', `AUTH REQUIRED: ${runner.label || runner.id} on ${host} blocked. ${authFailures.hintFor(runner.id)}`);
+  return true;
+}
+
+function runnerModelFailure(runner, text) {
+  return typeof runner.isModelFailure === 'function' && runner.isModelFailure(text) === true;
+}
+
 // A failed step first tries another candidate: the next model for this runner,
 // then (when runner rotation is on) the next runner and its models. Auth,
 // entitlement and billing failures are terminal, and every candidate is tried
@@ -2716,10 +2734,21 @@ function tryNextCandidate(project, rt, runner, phase, code) {
   // provider-error wording (echoed prompts, commit bodies, reports) must never
   // be read as a live provider error on a successful run.
   if (code === 0) return false;
+  // Auth must win over rate-limit text. Kilo sign-up prompts include a 429,
+  // but retrying another runner would skip the AUTH REQUIRED card.
+  if (authFailures.detect(rt.stepOutput)) {
+    if (phase === RECOVER_PHASE) return false;
+    if (recordAuthFailure(project, rt, phase, code, runner)) {
+      parkStepError(project, rt, phase, `${phase} step exited with code ${code}`, { checkpoint: true });
+      return true;
+    }
+  }
   if (!runner || !runner.isRateLimit) return false;
   const isRate = runner.isRateLimit(rt.stepOutput) === true;
+  const isModelFailure = runnerModelFailure(runner, rt.stepOutput);
   const verdict = classifyFailure(rt.stepOutput, { isRateLimit: (text) => runner.isRateLimit(text) });
-  if (verdict !== 'advance') return false;
+  const failoverSignal = isRate || isModelFailure;
+  if (verdict !== 'advance' && !failoverSignal) return false;
   const models = modelsFor(project, phase, runner);
   if (!rt.tried) rt.tried = new Set();
   const currentModel = models[rt.modelIndex] || '';
@@ -2731,8 +2760,8 @@ function tryNextCandidate(project, rt, runner, phase, code) {
   const pauseMs = rateLimitPauseMs(rt.stepOutput);
   const host = rt.activeHost || '';
   const backoffKey = rateLimitBackoffKey(project, rt, phase, runner.id, currentModel);
-  const shouldBackoff = isRate && rt.rateLimitBackoffKey !== backoffKey;
-  if (isRate && currentModel) rotationStore.markCooling(currentModel, Date.now() + pauseMs, host);
+  const shouldBackoff = failoverSignal && rt.rateLimitBackoffKey !== backoffKey;
+  if (failoverSignal && currentModel) rotationStore.markCooling(currentModel, Date.now() + pauseMs, host);
   const failover = (message) => {
     // A paused retry does not own the host; let another step reserve it.
     releaseReservedHost(rt);
@@ -2747,7 +2776,7 @@ function tryNextCandidate(project, rt, runner, phase, code) {
     const index = (rt.modelIndex + step) % models.length;
     const id = models[index] || '';
     if (rt.tried.has(`${runner.id}:${id}`)) continue;
-    if (isRate && rotationStore.readyAt(id, host) > now) {
+    if (failoverSignal && rotationStore.readyAt(id, host) > now) {
       appendLog(
         project.id,
         'system',
@@ -2764,9 +2793,9 @@ function tryNextCandidate(project, rt, runner, phase, code) {
   if (!effectiveRunnerRotation(project)) return false;
   for (const id of effectiveRunnerList(project)) {
     if (id === runner.id) continue;
-    if (authFailures.isBlocked(id)) {
+    if (authFailures.isBlocked(id, host)) {
       const blockedRunner = getRunner(id);
-      appendLog(project.id, 'system', `Skipping ${blockedRunner ? blockedRunner.label : id}: auth required.`);
+      appendLog(project.id, 'system', `Skipping ${blockedRunner ? blockedRunner.label : id}${host ? ` on ${host}` : ''}: auth required.`);
       continue;
     }
     const nextRunner = getRunner(id);
@@ -3076,13 +3105,14 @@ function handleRecoverClose(project, rt, code, task, runner) {
   try { question = fs.readFileSync(promptFile, 'utf8').trim(); } catch { /* none */ }
   const hasQuestion = Boolean(question) && !isMetaPromptHandoff(question).poisoned;
   if (code !== 0 && runner && authFailures.detect(output)) {
+    const host = rt.activeHost || hostsLib.LOCAL_HOST;
     const message = authFailures.extractMessage(output) || String(context.error || '').slice(0, 240);
     authFailures.record(runner.id, {
       runnerLabel: runner.label || runner.id,
       message,
       hint: authFailures.hintFor(runner.id)
-    });
-    appendLog(project.id, 'system', `AUTH REQUIRED: ${runner.label || runner.id} blocked. ${authFailures.hintFor(runner.id)}`);
+    }, host);
+    appendLog(project.id, 'system', `AUTH REQUIRED: ${runner.label || runner.id} on ${host} blocked. ${authFailures.hintFor(runner.id)}`);
   }
   rt.pendingRecovery = null;
   rt.stepTask = null;
@@ -3114,7 +3144,7 @@ function handleRecoverClose(project, rt, code, task, runner) {
   rt.status = 'idle';
   rt.active = true;
   rt.error = '';
-  if (code === 0 && runner) authFailures.clear(runner.id);
+  if (code === 0 && runner) authFailures.clear(runner.id, rt.activeHost || hostsLib.LOCAL_HOST);
   appendLog(project.id, 'system', `✓ Recovery complete; resuming ${failedPhase}.`);
   emitState();
   scheduleTick();
@@ -3127,7 +3157,19 @@ function handleClose(project, rt, code, task, phase, runner) {
   }
   releaseReservedHost(rt);
   try {
-    if (code !== 0 && runner && runner.isRateLimit && runner.isRateLimit(rt.stepOutput)) {
+    if (code !== 0 && phase === RECOVER_PHASE && authFailures.detect(rt.stepOutput)) {
+      handleRecoverClose(project, rt, code, task, runner);
+      return;
+    }
+    // Auth must win over rate-limit text. Kilo sign-up prompts include a 429,
+    // but a backoff round would skip the AUTH REQUIRED card.
+    if (recordAuthFailure(project, rt, phase, code, runner)) {
+      parkStepError(project, rt, phase, `${phase} step exited with code ${code}`, { checkpoint: true });
+      return;
+    }
+    const isRate = code !== 0 && runner && runner.isRateLimit && runner.isRateLimit(rt.stepOutput) === true;
+    const isModelFailure = code !== 0 && runner && runnerModelFailure(runner, rt.stepOutput);
+    if (isRate || isModelFailure) {
       const pauseMs = rateLimitPauseMs(rt.stepOutput);
       const saturated = modelsFor(project, phase, runner)[rt.modelIndex] || '';
       if (saturated) rotationStore.markCooling(saturated, Date.now() + pauseMs, rt.activeHost);
@@ -3140,8 +3182,12 @@ function handleClose(project, rt, code, task, phase, runner) {
       rt.resumeAt = Date.now() + waitMs;
       rt.nextPhase = phase === RECOVER_PHASE ? recoveryFailedPhase(rt) : phase;
       appendLog(project.id, 'system', failover
-        ? `Rate limited on ${failingHost}; another host's runners are ready, retrying there in ${Math.round(waitMs / 1000)}s.`
-        : `All candidates rate limited; next retry in ${Math.round(pauseMs / 1000)}s.`);
+        ? isRate
+          ? `Rate limited on ${failingHost}; another host's runners are ready, retrying there in ${Math.round(waitMs / 1000)}s.`
+          : `Model unavailable on ${failingHost}; another host's runners are ready, retrying there in ${Math.round(waitMs / 1000)}s.`
+        : isRate
+          ? `All candidates rate limited; next retry in ${Math.round(pauseMs / 1000)}s.`
+          : `All candidates unavailable; next retry in ${Math.round(pauseMs / 1000)}s.`);
       rateLimitRetry(project, rt, waitMs);
       emitState();
       return;
@@ -3151,15 +3197,6 @@ function handleClose(project, rt, code, task, phase, runner) {
       return;
     }
     if (code !== 0) {
-      if (runner && authFailures.detect(rt.stepOutput)) {
-        const message = authFailures.extractMessage(rt.stepOutput) || `${phase} step exited with code ${code}`;
-        authFailures.record(runner.id, {
-          runnerLabel: runner.label || runner.id,
-          message,
-          hint: authFailures.hintFor(runner.id)
-        });
-        appendLog(project.id, 'system', `AUTH REQUIRED: ${runner.label || runner.id} blocked. ${authFailures.hintFor(runner.id)}`);
-      }
       parkStepError(project, rt, phase, `${phase} step exited with code ${code}`, { checkpoint: true });
       return;
     }
@@ -3186,7 +3223,7 @@ function handleClose(project, rt, code, task, phase, runner) {
         return;
       }
       stampHandoffTask(project, task.text);
-      if (runner) authFailures.clear(runner.id);
+      if (runner) authFailures.clear(runner.id, rt.activeHost || hostsLib.LOCAL_HOST);
       rt.nextPhase = phase === 'seed' ? 'analyze' : 'implement';
     } else {
       const current = planLib.readPlan(project.path);
@@ -3197,7 +3234,7 @@ function handleClose(project, rt, code, task, phase, runner) {
       clearHandoff(project);
       appendLog(project.id, 'system', `✓ Done: ${task.text}`);
       rt.nextPhase = 'seed';
-      if (runner) authFailures.clear(runner.id);
+      if (runner) authFailures.clear(runner.id, rt.activeHost || hostsLib.LOCAL_HOST);
       const cooloffMs = cooloffMsFor(project);
       if (cooloffMs > 0) {
         rt.cooloffUntil = Date.now() + cooloffMs;
@@ -4119,9 +4156,9 @@ async function startStep(project) {
       runner = getRunner(rt.forcedRunnerId);
       rt.forcedRunnerId = '';
       rt.runnerIndex = Math.max(0, runnerList.indexOf(runner ? runner.id : ''));
-      if (runner && authFailures.isBlocked(runner.id)) {
-        const blocked = authFailures.get(runner.id);
-        throw new Error(`AUTH REQUIRED: ${blocked && blocked.runnerLabel ? blocked.runnerLabel : runner.label} needs sign-in. ${blocked && blocked.hint ? blocked.hint : authFailures.hintFor(runner.id)}`);
+      if (runner && authFailures.isBlocked(runner.id, stepHostName)) {
+        const blocked = authFailures.get(runner.id, stepHostName);
+        throw new Error(`AUTH REQUIRED: ${blocked && blocked.runnerLabel ? blocked.runnerLabel : runner.label} on ${stepHostName} needs sign-in. ${blocked && blocked.hint ? blocked.hint : authFailures.hintFor(runner.id)}`);
       }
     } else {
       // The cross-host pick already chose this host's runner; re-scanning the
@@ -4132,14 +4169,14 @@ async function startStep(project) {
           : pickRunner(project, phase, runnerList, stepHostName))
         : (() => {
             const only = getRunner(runnerList[0]);
-            if (only && authFailures.isBlocked(only.id)) return { id: runnerList[0], index: 0, waitMs: 0, authBlocked: true };
+            if (only && authFailures.isBlocked(only.id, stepHostName)) return { id: runnerList[0], index: 0, waitMs: 0, authBlocked: true };
             return { id: runnerList[0], index: 0, waitMs: 0 };
           })();
       if (runnerPick.authBlocked) {
         const blockedRunner = getRunner(runnerPick.id);
-        const blocked = authFailures.get(runnerPick.id);
+        const blocked = authFailures.get(runnerPick.id, stepHostName);
         const label = (blocked && blocked.runnerLabel) || (blockedRunner && blockedRunner.label) || runnerPick.id;
-        throw new Error(`AUTH REQUIRED: ${label} needs sign-in. ${(blocked && blocked.hint) || authFailures.hintFor(runnerPick.id)} Check home card.`);
+        throw new Error(`AUTH REQUIRED: ${label} on ${stepHostName} needs sign-in. ${(blocked && blocked.hint) || authFailures.hintFor(runnerPick.id)} Check home card.`);
       }
       if (runnerPick.waitMs > 0) {
         releaseReservedHost(rt);
@@ -4154,9 +4191,9 @@ async function startStep(project) {
       rt.runnerIndex = Math.max(0, runnerPick.index);
     }
     if (!runner) throw new Error(`Runner "${project.runner || config.settings.globalRunner}" is not registered`);
-    if (authFailures.isBlocked(runner.id)) {
-      const blocked = authFailures.get(runner.id);
-      throw new Error(`AUTH REQUIRED: ${(blocked && blocked.runnerLabel) || runner.label} needs sign-in. ${(blocked && blocked.hint) || authFailures.hintFor(runner.id)} Check home card.`);
+    if (authFailures.isBlocked(runner.id, stepHostName)) {
+      const blocked = authFailures.get(runner.id, stepHostName);
+      throw new Error(`AUTH REQUIRED: ${(blocked && blocked.runnerLabel) || runner.label} on ${stepHostName} needs sign-in. ${(blocked && blocked.hint) || authFailures.hintFor(runner.id)} Check home card.`);
     }
 
     // Transient-transport same-session retry: a prior step failed on a narrow
@@ -5135,6 +5172,8 @@ module.exports = {
   pause,
   stop,
   pickRunner,
+  handleClose,
+  tryNextCandidate,
   authFailures,
   prepareShutdownResume,
   runKeyFor,

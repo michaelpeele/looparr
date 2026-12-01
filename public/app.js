@@ -5302,6 +5302,12 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
     return AUTH_CLIENT_META[runnerId] || { name: runnerId, detail: '', method: '' };
   }
 
+  // Blocks and sessions are keyed by (host, runner): the same Kilo runner on
+  // `local`, `smolpp-ai`, and `raspberrypi` must not collide.
+  function authEntryKey(host, runner) {
+    return `${host || 'local'}|${runner || ''}`;
+  }
+
   function authLogLines(log) {
     if (!Array.isArray(log)) return [];
     return log.slice(-AUTH_LOG_MAX_LINES);
@@ -5313,18 +5319,24 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
   }
 
   function authCardEntries() {
-    const byRunner = new Map();
+    const byKey = new Map();
     for (const client of Array.isArray(app.auth.clients) ? app.auth.clients : []) {
-      if (client && client.runnerId) byRunner.set(client.runnerId, { ...client });
+      if (client && client.runnerId) {
+        const host = client.host || 'local';
+        byKey.set(authEntryKey(host, client.runnerId), { ...client, host });
+      }
     }
     const session = app.auth.session;
     if (session && session.runner) {
-      const entry = byRunner.get(session.runner) || { runnerId: session.runner };
+      const host = session.host || 'local';
+      const key = authEntryKey(host, session.runner);
+      const entry = byKey.get(key) || { runnerId: session.runner, host };
+      entry.host = host;
       entry.active = true;
       entry.sessionState = session.state;
-      byRunner.set(session.runner, entry);
+      byKey.set(key, entry);
     }
-    return Array.from(byRunner.values());
+    return Array.from(byKey.values());
   }
 
   function authSafeUrl(url) {
@@ -5343,26 +5355,29 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
     }
     const nearBottom = {};
     card.querySelectorAll('[data-log-runner]').forEach((block) => {
-      const runner = block.getAttribute('data-log-runner');
-      nearBottom[runner] = block.scrollHeight - block.scrollTop - block.clientHeight < 24;
+      const key = authEntryKey(block.getAttribute('data-log-host'), block.getAttribute('data-log-runner'));
+      nearBottom[key] = block.scrollHeight - block.scrollTop - block.clientHeight < 24;
     });
     const session = app.auth.session;
     card.hidden = false;
     card.innerHTML = entries.map((entry) => {
       const meta = authClientMeta(entry.runnerId);
+      const host = entry.host || 'local';
+      const hostLabel = entry.hostLabel || host;
       const name = esc(meta.name || entry.runnerLabel || entry.runnerId);
-      const detail = meta.detail ? ` · ${esc(meta.detail)}` : '';
+      const hostSpan = `<span class="auth-host">· ${esc(hostLabel)}</span>`;
       const runnerId = esc(entry.runnerId);
+      const hostAttr = esc(host);
       const at = entry.at ? esc(entry.at) : '';
       const message = entry.message ? esc(entry.message) : '';
       const hint = entry.hint ? esc(entry.hint) : '';
       const titleParts = [];
       if (at) titleParts.push(at);
-      titleParts.push(`${meta.name || entry.runnerLabel || entry.runnerId} (${entry.runnerId})`);
+      titleParts.push(`${meta.name || entry.runnerLabel || entry.runnerId} (${entry.runnerId}) on ${hostLabel}`);
       if (entry.message) titleParts.push(entry.message);
       if (entry.hint) titleParts.push(entry.hint);
       const title = esc(titleParts.join(' — '));
-      const active = session && session.runner === entry.runnerId;
+      const active = session && session.runner === entry.runnerId && (session.host || 'local') === host;
       const state = active ? session.state : '';
       const working = active && (state === 'starting' || state === 'waiting');
       let statusLine = '';
@@ -5382,20 +5397,20 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
         statusLine = `<span class="auth-status auth-status-error">${lastErr || 'Sign-in failed.'}</span>`;
       }
       if (working) {
-        controls = `<button type="button" class="auth-button" data-auth-action="cancel" data-runner="${runnerId}">Cancel</button>`;
+        controls = `<button type="button" class="auth-button" data-auth-action="cancel" data-runner="${runnerId}" data-host="${hostAttr}">Cancel</button>`;
       } else if (active && state === 'failed') {
-        controls = `<button type="button" class="auth-button" data-auth-action="login" data-runner="${runnerId}">Retry</button>`;
+        controls = `<button type="button" class="auth-button" data-auth-action="login" data-runner="${runnerId}" data-host="${hostAttr}">Retry</button>`;
       } else if (!active) {
         const disabled = app.auth.available ? '' : ' disabled';
         const note = app.auth.available ? '' : ' title="Host executor unavailable"';
-        controls = `<button type="button" class="auth-button" data-auth-action="login" data-runner="${runnerId}"${disabled}${note}>Sign in</button>`;
+        controls = `<button type="button" class="auth-button" data-auth-action="login" data-runner="${runnerId}" data-host="${hostAttr}"${disabled}${note}>Sign in</button>`;
       }
       if (active && Array.isArray(session.log) && session.log.length) {
         const logText = authLogLines(session.log).join('');
-        logBlock = `<pre class="auth-log" data-log-runner="${runnerId}">${esc(logText)}</pre>`;
+        logBlock = `<pre class="auth-log" data-log-runner="${runnerId}" data-log-host="${hostAttr}">${esc(logText)}</pre>`;
       }
-      return `<article class="auth-client" data-auth-runner="${runnerId}" data-auth-method="${esc(meta.method || '')}">` +
-        `<div class="auth-client-head"><span class="auth-client-name">${name}${detail}</span>` +
+      return `<article class="auth-client" data-auth-runner="${runnerId}" data-auth-host="${hostAttr}" data-auth-method="${esc(meta.method || '')}">` +
+        `<div class="auth-client-head"><span class="auth-client-name">${name}${hostSpan}</span>` +
         `<span class="auth-badge">AUTH REQUIRED · 401</span></div>` +
         `<div class="auth-client-body" title="${title}">` +
         (message ? `<p class="auth-message">${message}</p>` : '') +
@@ -5406,8 +5421,8 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
         `</div></article>`;
     }).join('');
     card.querySelectorAll('[data-log-runner]').forEach((block) => {
-      const runner = block.getAttribute('data-log-runner');
-      if (nearBottom[runner] !== false) block.scrollTop = block.scrollHeight;
+      const key = authEntryKey(block.getAttribute('data-log-host'), block.getAttribute('data-log-runner'));
+      if (nearBottom[key] !== false) block.scrollTop = block.scrollHeight;
     });
   }
 
@@ -5433,50 +5448,54 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
     }
   }
 
-  function startAuthPolling(runner) {
+  function startAuthPolling(runner, host) {
     stopAuthPolling();
-    app.auth.pollTimer = setInterval(() => pollAuthStatus(runner), 1500);
+    app.auth.pollTimer = setInterval(() => pollAuthStatus(runner, host), 1500);
   }
 
-  async function startAuthLogin(runner) {
+  async function startAuthLogin(runner, host) {
+    const entryHost = host || 'local';
     const existing = app.auth.session;
-    if (existing && existing.runner === runner && (existing.state === 'starting' || existing.state === 'waiting')) return;
-    app.auth.session = { runner, state: 'starting', url: null, code: null, startedAt: null, finishedAt: null, log: [], error: '' };
+    if (existing && existing.runner === runner && (existing.host || 'local') === entryHost
+      && (existing.state === 'starting' || existing.state === 'waiting')) return;
+    app.auth.session = { runner, host: entryHost, state: 'starting', url: null, code: null, startedAt: null, finishedAt: null, log: [], error: '' };
     renderAuthCard();
     let body;
     try {
       const res = await fetch(`/api/auth/${encodeURIComponent(runner)}/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: '{}'
+        body: JSON.stringify({ host: entryHost })
       });
       body = await res.json().catch(() => null);
       if (!res.ok || !body) throw new Error((body && body.error) || `Sign-in failed (${res.status})`);
     } catch (error) {
-      if (app.auth.session && app.auth.session.runner === runner) {
+      if (app.auth.session && app.auth.session.runner === runner && (app.auth.session.host || 'local') === entryHost) {
         app.auth.session.state = 'failed';
         app.auth.session.error = error.message;
       }
       renderAuthCard();
       return;
     }
-    if (!app.auth.session || app.auth.session.runner !== runner) return;
+    if (!app.auth.session || app.auth.session.runner !== runner || (app.auth.session.host || 'local') !== entryHost) return;
     const session = app.auth.session;
+    session.host = body.host || entryHost;
     session.state = body.state || 'starting';
     session.url = body.url || null;
     session.code = body.code || null;
     session.startedAt = body.startedAt || session.startedAt;
     renderAuthCard();
-    startAuthPolling(runner);
+    startAuthPolling(runner, session.host);
   }
 
-  async function cancelAuthLogin(runner) {
+  async function cancelAuthLogin(runner, host) {
+    const entryHost = host || 'local';
     stopAuthPolling();
     try {
       await fetch(`/api/auth/${encodeURIComponent(runner)}/cancel`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: '{}'
+        body: JSON.stringify({ host: entryHost })
       });
     } catch (error) {
       /* best effort cancel */
@@ -5486,21 +5505,23 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
     refreshState();
   }
 
-  async function pollAuthStatus(runner) {
+  async function pollAuthStatus(runner, host) {
+    const entryHost = host || 'local';
     let body;
     try {
-      const res = await fetch(`/api/auth/${encodeURIComponent(runner)}/status`);
+      const res = await fetch(`/api/auth/${encodeURIComponent(runner)}/status?host=${encodeURIComponent(entryHost)}`);
       body = await res.json().catch(() => null);
       if (!res.ok || !body) throw new Error((body && body.error) || `Status failed (${res.status})`);
     } catch (error) {
-      if (app.auth.session && app.auth.session.runner === runner) {
+      if (app.auth.session && app.auth.session.runner === runner && (app.auth.session.host || 'local') === entryHost) {
         app.auth.session.error = error.message;
         renderAuthCard();
       }
       return;
     }
-    if (!app.auth.session || app.auth.session.runner !== runner) return;
+    if (!app.auth.session || app.auth.session.runner !== runner || (app.auth.session.host || 'local') !== entryHost) return;
     const session = app.auth.session;
+    session.host = body.host || session.host || entryHost;
     session.state = body.state || session.state;
     session.url = body.url || session.url;
     session.code = body.code || session.code;
@@ -5509,8 +5530,21 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
     if (Array.isArray(body.log)) session.log = body.log;
     if (body.state === 'authorized') {
       stopAuthPolling();
+      // Clear the persisted block only after the executor-verified success, and
+      // only for this (runner, host) pair, so a second host's card survives.
+      try {
+        await fetch(`/api/auth/${encodeURIComponent(runner)}/complete`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ host: session.host })
+        });
+      } catch (error) {
+        /* best effort; the next state poll re-adds the card if it failed */
+      }
       app.auth.session = null;
-      app.auth.clients = (app.auth.clients || []).filter((client) => client.runnerId !== runner);
+      app.auth.clients = (app.auth.clients || []).filter(
+        (client) => !(client.runnerId === runner && (client.host || 'local') === (session.host || 'local'))
+      );
       renderAuthCard();
       refreshState();
       return;
@@ -5538,9 +5572,10 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
       if (!target) return;
       const runner = target.getAttribute('data-runner');
       if (!runner) return;
+      const host = target.getAttribute('data-host') || 'local';
       const action = target.getAttribute('data-auth-action');
-      if (action === 'login') startAuthLogin(runner);
-      else if (action === 'cancel') cancelAuthLogin(runner);
+      if (action === 'login') startAuthLogin(runner, host);
+      else if (action === 'cancel') cancelAuthLogin(runner, host);
     });
   }
 

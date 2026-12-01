@@ -60,12 +60,24 @@ assertIncludes(app, 'Kilo Gateway (Device Authorization)', 'exact method label')
 assertIncludes(app, 'data-auth-method=', 'method label rendered on card');
 
 // Polling starts only while active and stops on terminal states.
-assertIncludes(app, 'setInterval(() => pollAuthStatus(runner)', 'poll loop starts');
+assertIncludes(app, 'setInterval(() => pollAuthStatus(runner, host)', 'poll loop starts');
 assertIncludes(app, 'clearInterval(app.auth.pollTimer)', 'poll loop stops');
 assertIncludes(app, "body.state === 'authorized'", 'authorized handled');
 assertIncludes(app, "body.state === 'failed'", 'failed handled');
 assertIncludes(app, "body.state === 'idle'", 'idle handled');
 assertIncludes(app, 'stopAuthPolling();', 'stop helper used');
+
+// Host scoping: entries and sessions are keyed by (host, runner), the host label
+// is rendered, and every auth fetch carries the host.
+assertIncludes(app, 'function authEntryKey(host, runner)', 'host+runner key helper');
+assertIncludes(app, 'data-host="${hostAttr}"', 'host attribute on controls');
+assertIncludes(app, 'data-log-host="${hostAttr}"', 'host attribute on log block');
+assertIncludes(app, 'class="auth-host"', 'host label rendered in client head');
+assertIncludes(app, "fetch(`/api/auth/${encodeURIComponent(runner)}/login`", 'login fetch');
+assertIncludes(app, 'JSON.stringify({ host: entryHost })', 'host passed on login');
+assertIncludes(app, '/status?host=${encodeURIComponent(entryHost)}', 'host passed on status');
+assertIncludes(app, '/complete', 'completion route called');
+assertIncludes(app, "client.runnerId === runner && (client.host || 'local') === (session.host || 'local')", 'only matching host client removed');
 
 // The browser bundle must never carry the executor token.
 assertExcludes(app, 'LOOPARR_EXECUTOR_TOKEN', 'no executor token in app.js');
@@ -76,7 +88,10 @@ assertIncludes(server, "app.get('/api/auth/clients'", 'clients route');
 assertIncludes(server, "app.post('/api/auth/:runner/login'", 'login route');
 assertIncludes(server, "app.get('/api/auth/:runner/status'", 'status route');
 assertIncludes(server, "app.post('/api/auth/:runner/cancel'", 'cancel route');
+assertIncludes(server, "app.post('/api/auth/:runner/complete'", 'complete route');
 assertIncludes(server, 'authorization: `Bearer ${token}`', 'server adds executor token');
 assertIncludes(server, "'Host executor is not configured (LOOPARR_EXECUTOR_TOKEN missing)'", '503 when unconfigured');
+// Clients payload carries the host label resolved from the hosts config.
+assertIncludes(server, 'hostLabel: failure.hostLabel || hostLabels.get(host) || host', 'hostLabel mapping');
 
 console.log('auth login UI smoke tests passed');

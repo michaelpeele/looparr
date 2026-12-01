@@ -120,8 +120,13 @@ function readArgv(mode) {
 }
 
 async function main() {
-  fs.mkdirSync('/tmp/opencode', { recursive: true });
-  testRoot = fs.mkdtempSync('/tmp/opencode/looparr-auth-login-test-');
+  // Use TMPDIR when it points at a writable scratch disk; some agent hosts
+  // mount /tmp/opencode read-only for the executing user.
+  const tempRoot = process.env.TMPDIR && process.env.TMPDIR !== '/tmp'
+    ? process.env.TMPDIR
+    : '/tmp/opencode';
+  fs.mkdirSync(tempRoot, { recursive: true });
+  testRoot = fs.mkdtempSync(path.join(tempRoot, 'looparr-auth-login-test-'));
   const projectRoot = path.join(testRoot, 'project');
   fs.mkdirSync(projectRoot, { recursive: true });
 
@@ -129,6 +134,33 @@ async function main() {
   fs.writeFileSync(fakeOpencode, fakeOpencodeSource(), { mode: 0o755 });
   const fakeKilo = path.join(testRoot, 'fake-kilo');
   fs.writeFileSync(fakeKilo, fakeKiloSource(), { mode: 0o755 });
+
+  // A fake `ssh` runs the remote script locally so the ssh transport can be
+  // exercised without a second machine. The last argument is the remote script.
+  const fakeBinDir = path.join(testRoot, 'bin');
+  fs.mkdirSync(fakeBinDir, { recursive: true });
+  const fakeSsh = path.join(fakeBinDir, 'ssh');
+  fs.writeFileSync(fakeSsh, '#!/usr/bin/env bash\nfor last; do :; done\nexec bash -c "$last"\n', { mode: 0o755 });
+
+  // Two local hosts plus one ssh host: the same Kilo runner on each must not
+  // collide, and the ssh login must use the configured kilo bin + pty wrapper.
+  const hostsPath = path.join(testRoot, 'hosts.json');
+  fs.writeFileSync(hostsPath, JSON.stringify({
+    default: 'local',
+    hosts: {
+      local2: { label: 'Local two', transport: 'local', runners: ['kilo'] },
+      remote1: {
+        label: 'Remote one',
+        transport: 'ssh',
+        address: '127.0.0.1',
+        user: 'test',
+        projectsRoot: testRoot,
+        requireMount: false,
+        runners: ['kilo'],
+        bins: { kilo: fakeKilo }
+      }
+    }
+  }), 'utf8');
 
   const opencodePort = await freePort();
   executor = spawn(process.execPath, [EXECUTOR], {
@@ -142,6 +174,9 @@ async function main() {
       LOOPARR_EXECUTOR_OPENCODE_PORT: String(opencodePort),
       LOOPARR_EXECUTOR_KILO_BIN: fakeKilo,
       LOOPARR_PROJECTS_ROOT: testRoot,
+      LOOPARR_HOSTS_PATH: hostsPath,
+      HOME: testRoot,
+      PATH: `${fakeBinDir}:${process.env.PATH}`,
       LOOPARR_TEST_ROOT: testRoot
     },
     stdio: ['ignore', 'pipe', 'pipe']
@@ -193,6 +228,8 @@ async function main() {
   const loginBody = JSON.parse(login.text);
   assert.ok(loginBody.startedAt);
   assert.ok(['starting', 'waiting'].includes(loginBody.state));
+  assert.equal(loginBody.host, 'local', 'login response host defaults to local');
+  assert.ok(loginBody.hostLabel, 'login response carries hostLabel');
 
   const firstPid = await waitFor('login child pid', () => readPid('auth'));
   assert.ok(pidAlive(firstPid));
@@ -203,6 +240,8 @@ async function main() {
   });
   assert.equal(waiting.code, DEVICE_CODE);
   assert.ok(['starting', 'waiting'].includes(waiting.state));
+  assert.equal(waiting.host, 'local', 'status host defaults to local');
+  assert.ok(waiting.hostLabel, 'status carries hostLabel');
 
   // 5. Login command includes the pty wrapper and the exact method label.
   const authArgv = readArgv('auth');
@@ -286,6 +325,82 @@ async function main() {
   // Unknown runner -> 400 on every auth route.
   const unknown = await request('GET', '/auth/bogus/status');
   assert.equal(unknown.status, 400);
+
+  // Host scoping: per-host sessions, 409 isolation, unknown host 400, a
+  // host-scoped active-run guard, and an ssh login on the configured bin.
+  const loginHost = (host) => request('POST', '/auth/kilo/login', host ? { host } : undefined)
+    .then((res) => ({ status: res.status, body: JSON.parse(res.text) }));
+  const statusHost = (host) => request('GET', `/auth/kilo/status${host ? `?host=${host}` : ''}`)
+    .then((res) => ({ status: res.status, body: JSON.parse(res.text) }));
+
+  const unknownHost = await request('POST', '/auth/kilo/login', { host: 'nope' });
+  assert.equal(unknownHost.status, 400, 'unknown host should be 400');
+
+  const local2Login = await loginHost('local2');
+  assert.equal(local2Login.status, 200, 'local2 login ok');
+  assert.equal(local2Login.body.host, 'local2', 'local2 login host');
+  const local2Status = await statusHost('local2');
+  assert.equal(local2Status.body.host, 'local2', 'local2 status host');
+  await request('POST', '/auth/kilo/cancel', { host: 'local2' });
+
+  const localA = await loginHost('local');
+  assert.equal(localA.status, 200, 'local login ok');
+  const local2B = await loginHost('local2');
+  assert.equal(local2B.status, 200, 'local2 login not blocked by local session');
+  const localAgain = await loginHost('local');
+  assert.equal(localAgain.status, 409, 'second local login is 409');
+  await request('POST', '/auth/kilo/cancel', { host: 'local' });
+  await request('POST', '/auth/kilo/cancel', { host: 'local2' });
+
+  let hostRunReq = null;
+  const hostRunHead = await new Promise((resolve) => {
+    const data = JSON.stringify({ runKey: 'run-host-guard', prompt: 'guard', cwd: projectRoot, files: [], model: '', runner: 'kilo', projectId: 'project-host-guard' });
+    const req = http.request({ host: '127.0.0.1', port, path: '/run', method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json', 'content-length': Buffer.byteLength(data) } }, (res) => {
+      hostRunReq = req;
+      res.on('data', () => {});
+      resolve(res.statusCode);
+    });
+    req.on('error', (e) => resolve(`err:${e.message}`));
+    req.write(data);
+    req.end();
+  });
+  assert.equal(hostRunHead, 200, `host run head status ${hostRunHead}`);
+  await waitFor('host run active', async () => {
+    const active = await activeRuns();
+    return active.some((entry) => entry.runKey === 'run-host-guard') ? true : null;
+  });
+  const guardedLocal = await loginHost('local');
+  assert.equal(guardedLocal.status, 409, 'local login refused during local step');
+  const guardedLocal2 = await loginHost('local2');
+  assert.equal(guardedLocal2.status, 200, 'local2 login allowed during local step');
+  await request('POST', '/auth/kilo/cancel', { host: 'local2' });
+  const hostRunCancel = await request('POST', '/cancel', { runKey: 'run-host-guard' });
+  assert.equal(hostRunCancel.status, 200);
+  if (hostRunReq) hostRunReq.destroy();
+  await waitFor('host run cleared', async () => {
+    const active = await activeRuns();
+    return active.length === 0 ? true : null;
+  });
+
+  const remoteLogin = await loginHost('remote1');
+  assert.equal(remoteLogin.status, 200, 'remote1 login ok');
+  assert.equal(remoteLogin.body.host, 'remote1', 'remote1 login host');
+  const remoteWaiting = await waitFor('remote device url', async () => {
+    const s = await statusHost('remote1');
+    return s.body.url === DEVICE_URL ? s.body : null;
+  });
+  assert.equal(remoteWaiting.host, 'remote1', 'remote status host');
+  assert.ok(remoteWaiting.log.some((line) => line.includes('script -qec')), 'remote log missing pty wrapper');
+  assert.ok(
+    remoteWaiting.log.some((line) => line.includes(fakeKilo) && line.includes(METHOD_LABEL)),
+    'remote log missing configured bin + method label'
+  );
+  const remotePidFile = path.join(testRoot, '.looparr', 'auth-remote1-kilo.pid');
+  await waitFor('remote pid file', () => (fs.existsSync(remotePidFile) ? true : null));
+  const remoteCancel = await request('POST', '/auth/kilo/cancel', { host: 'remote1' });
+  assert.equal(remoteCancel.status, 200);
+  assert.equal(JSON.parse(remoteCancel.text).cancelled, true, 'remote cancel reports cancelled');
+  await waitFor('remote pid removed', () => (fs.existsSync(remotePidFile) ? null : true));
 
   process.stdout.write('host executor auth login test: ok\n');
 }

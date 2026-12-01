@@ -729,7 +729,8 @@ function pushAuthLog(session, chunk) {
 }
 
 function authRunnerFromPath(url) {
-  const match = url.match(/^\/auth\/([^/]+)\/(login|status|cancel)$/);
+  const pathOnly = String(url || '').split('?')[0];
+  const match = pathOnly.match(/^\/auth\/([^/]+)\/(login|status|cancel)$/);
   if (!match) return null;
   if (!RUNNERS.has(match[1])) return { error: 'unknown runner' };
   return { runner: match[1] };
@@ -740,30 +741,117 @@ function authStateFor(session) {
   return session.state;
 }
 
-function buildKiloLoginCommand() {
-  const bin = /\s/.test(kiloBin) ? `'${kiloBin}'` : kiloBin;
-  return `${bin} auth login -p kilo -m "${KILO_AUTH_METHOD}"`;
+// Auth sessions are keyed by (host, runner): the same Kilo runner on `local`,
+// `smolpp-ai`, and `raspberrypi` must not collide, and a block recorded on one
+// host is signed in on that host. A missing host means the local machine.
+function authSessionKey(host, runner) {
+  return `${host}|${runner}`;
 }
 
-function startAuthSession(runner, res) {
-  const command = buildKiloLoginCommand();
-  const args = ['-qec', command, '/dev/null'];
-  let child;
+function resolveAuthHost(value) {
+  const config = hostsLib.readHosts();
+  const raw = typeof value === 'string' ? value.trim() : '';
+  const name = raw ? hostsLib.hostName(raw) : hostsLib.LOCAL_HOST;
+  const host = name ? config.hosts[name] : null;
+  if (!host) {
+    const error = new Error(raw ? `unknown host: ${raw}` : 'unknown host');
+    error.status = 400;
+    throw error;
+  }
+  return host;
+}
+
+function authHostFromQuery(url) {
   try {
-    child = spawn('script', args, {
-      cwd: REPO_ROOT,
-      env: process.env,
-      shell: false,
-      detached: true,
-      stdio: ['ignore', 'pipe', 'pipe']
-    });
+    return new URL(String(url || ''), 'http://localhost').searchParams.get('host') || '';
+  } catch {
+    return '';
+  }
+}
+
+async function readJsonAllowEmpty(req) {
+  try {
+    return await readJson(req);
+  } catch (error) {
+    if (error && /invalid JSON body/.test(error.message)) return {};
+    throw error;
+  }
+}
+
+// The remote wrapper writes its own pid before exec, so cancel can signal the
+// whole remote process tree (the pty `script` and the CLI under it).
+function remoteAuthPidPath(key) {
+  const safe = String(key).replace(/[^A-Za-z0-9._-]/g, '-');
+  return `"$HOME/.looparr/auth-${safe}.pid"`;
+}
+
+function cancelPidScript(pidPath) {
+  return [
+    `if [ -f ${pidPath} ]; then`,
+    `pid=$(cat ${pidPath})`,
+    'if [ -n "$pid" ]; then',
+    'pkill -TERM -P "$pid" 2>/dev/null || true',
+    'kill -TERM "$pid" 2>/dev/null || true',
+    'sleep 1',
+    'pkill -KILL -P "$pid" 2>/dev/null || true',
+    'kill -KILL "$pid" 2>/dev/null || true',
+    'fi',
+    `rm -f ${pidPath}`,
+    'fi'
+  ].join('\n');
+}
+
+function remoteAuthScript({ command, key }) {
+  return [
+    'mkdir -p "$HOME/.looparr"',
+    `printf '%s' "$$" > ${remoteAuthPidPath(key)}`,
+    `exec script -qec ${shellQuote(command)} /dev/null`
+  ].join('\n');
+}
+
+function buildKiloLoginCommand(bin) {
+  const resolved = bin || kiloBin;
+  const quoted = /\s/.test(resolved) ? `'${resolved}'` : resolved;
+  return `${quoted} auth login -p kilo -m "${KILO_AUTH_METHOD}"`;
+}
+
+function startAuthSession(runner, host, res) {
+  const remote = host.transport === 'ssh';
+  const bin = remote ? (host.bins.kilo || 'kilo') : kiloBin;
+  const command = buildKiloLoginCommand(bin);
+  const key = authSessionKey(host.name, runner);
+  let child;
+  let cancelRemote = null;
+  try {
+    if (remote) {
+      const script = remoteAuthScript({ command, key });
+      child = spawn('ssh', [...sshArgs(host, { attempts: 3 }), `${host.user}@${host.address}`, script], {
+        cwd: projectsRoot,
+        env: process.env,
+        shell: false,
+        stdio: ['ignore', 'pipe', 'pipe']
+      });
+      cancelRemote = () => runSsh(host, cancelPidScript(remoteAuthPidPath(key)), 10000, { attempts: 2 });
+    } else {
+      child = spawn('script', ['-qec', command, '/dev/null'], {
+        cwd: REPO_ROOT,
+        env: process.env,
+        shell: false,
+        detached: true,
+        stdio: ['ignore', 'pipe', 'pipe']
+      });
+    }
   } catch (error) {
     return sendJson(res, 500, { error: error.message });
   }
 
   const session = {
     runner,
+    host: host.name,
+    hostLabel: host.label,
+    authKey: key,
     child,
+    cancelRemote,
     state: 'starting',
     url: null,
     code: null,
@@ -775,8 +863,10 @@ function startAuthSession(runner, res) {
     timer: null,
     finalized: false
   };
-  authSessions.set(runner, session);
-  pushAuthLog(session, `[host-executor] $ script -qec '${command}' /dev/null\n`);
+  authSessions.set(key, session);
+  pushAuthLog(session, remote
+    ? `[host-executor] $ ssh ${host.user}@${host.address} script -qec '${command}' /dev/null\n`
+    : `[host-executor] $ script -qec '${command}' /dev/null\n`);
 
   const ingest = (chunk) => {
     const text = chunk.toString();
@@ -818,6 +908,8 @@ function startAuthSession(runner, res) {
 
   return sendJson(res, 200, {
     state: session.state,
+    host: session.host,
+    hostLabel: session.hostLabel,
     url: session.url,
     code: session.code,
     startedAt: session.startedAt
@@ -847,52 +939,84 @@ function finalizeAuthSession(session, code, signal) {
 
 async function terminateAuthSession(session) {
   const child = session.child;
-  if (!child || child.exitCode !== null || child.signalCode !== null) return;
-  const closed = new Promise((resolve) => child.once('close', resolve));
-  try {
-    process.kill(-child.pid, 'SIGTERM');
-  } catch {
-    try { child.kill('SIGTERM'); } catch { /* already gone */ }
-  }
-  const exited = await Promise.race([
-    closed.then(() => true),
-    wait(CHILD_TERMINATE_TIMEOUT_MS).then(() => false)
-  ]);
-  if (!exited && child.exitCode === null && child.signalCode === null) {
+  if (child && child.exitCode === null && child.signalCode === null) {
+    const closed = new Promise((resolve) => child.once('close', resolve));
     try {
-      process.kill(-child.pid, 'SIGKILL');
+      process.kill(-child.pid, 'SIGTERM');
     } catch {
-      try { child.kill('SIGKILL'); } catch { /* already gone */ }
+      try { child.kill('SIGTERM'); } catch { /* already gone */ }
     }
-    await closed;
+    const exited = await Promise.race([
+      closed.then(() => true),
+      wait(CHILD_TERMINATE_TIMEOUT_MS).then(() => false)
+    ]);
+    if (!exited && child.exitCode === null && child.signalCode === null) {
+      try {
+        process.kill(-child.pid, 'SIGKILL');
+      } catch {
+        try { child.kill('SIGKILL'); } catch { /* already gone */ }
+      }
+      await closed;
+    }
+  }
+  // Killing the local ssh only drops the transport; the remote pty/CLI keeps
+  // running unless the remote pid file is signalled too.
+  if (typeof session.cancelRemote === 'function') {
+    try {
+      await session.cancelRemote();
+    } catch { /* the host may already be gone */ }
   }
 }
 
-function runnerHasActiveRun(runner) {
+function runnerHasActiveRun(runner, host) {
   for (const entry of activeRuns.values()) {
-    if (entry.runner === runner) return true;
+    if (entry.runner === runner && (entry.host || hostsLib.LOCAL_HOST) === host) return true;
   }
   return false;
 }
 
 async function handleAuthLogin(req, res, runner) {
   if (!authorized(req)) return sendJson(res, 401, { error: 'unauthorized' });
-  const existing = authSessions.get(runner);
+  let body;
+  try {
+    body = await readJsonAllowEmpty(req);
+  } catch (error) {
+    return sendJson(res, 400, { error: error.message });
+  }
+  let host;
+  try {
+    host = resolveAuthHost(body && body.host);
+  } catch (error) {
+    return sendJson(res, error.status || 400, { error: error.message });
+  }
+  if (!hostsLib.hostSupportsRunner(host, runner)) {
+    return sendJson(res, 400, { error: `runner ${runner} is not available on host ${host.name}` });
+  }
+  const key = authSessionKey(host.name, runner);
+  const existing = authSessions.get(key);
   if (existing && (existing.state === 'starting' || existing.state === 'waiting')) {
     return sendJson(res, 409, { error: 'a login session is already running for this runner' });
   }
-  if (runnerHasActiveRun(runner)) {
+  if (runnerHasActiveRun(runner, host.name)) {
     return sendJson(res, 409, { error: 'runner has an active step; finish or cancel it before signing in' });
   }
-  return startAuthSession(runner, res);
+  return startAuthSession(runner, host, res);
 }
 
 function handleAuthStatus(req, res, runner) {
   if (!authorized(req)) return sendJson(res, 401, { error: 'unauthorized' });
-  const session = authSessions.get(runner);
+  let host;
+  try {
+    host = resolveAuthHost(authHostFromQuery(req.url));
+  } catch (error) {
+    return sendJson(res, error.status || 400, { error: error.message });
+  }
+  const session = authSessions.get(authSessionKey(host.name, runner));
   if (!session) {
     return sendJson(res, 200, {
       state: 'idle',
+      host: host.name,
+      hostLabel: host.label,
       url: null,
       code: null,
       startedAt: null,
@@ -902,6 +1026,8 @@ function handleAuthStatus(req, res, runner) {
   }
   return sendJson(res, 200, {
     state: authStateFor(session),
+    host: session.host,
+    hostLabel: session.hostLabel,
     url: session.url,
     code: session.code,
     startedAt: session.startedAt,
@@ -912,10 +1038,22 @@ function handleAuthStatus(req, res, runner) {
 
 async function handleAuthCancel(req, res, runner) {
   if (!authorized(req)) return sendJson(res, 401, { error: 'unauthorized' });
-  const session = authSessions.get(runner);
+  let body;
+  try {
+    body = await readJsonAllowEmpty(req);
+  } catch (error) {
+    return sendJson(res, 400, { error: error.message });
+  }
+  let host;
+  try {
+    host = resolveAuthHost(body && body.host);
+  } catch (error) {
+    return sendJson(res, error.status || 400, { error: error.message });
+  }
+  const session = authSessions.get(authSessionKey(host.name, runner));
   const running = session && (session.state === 'starting' || session.state === 'waiting');
   if (!running) {
-    return sendJson(res, 200, { ok: true, cancelled: false });
+    return sendJson(res, 200, { ok: true, cancelled: false, host: host.name, hostLabel: host.label });
   }
   session.finalized = true;
   if (session.timer) {
@@ -927,7 +1065,7 @@ async function handleAuthCancel(req, res, runner) {
   session.finishedAt = new Date().toISOString();
   pushAuthLog(session, '[host-executor] login cancelled\n');
   await terminateAuthSession(session);
-  return sendJson(res, 200, { ok: true, cancelled: true });
+  return sendJson(res, 200, { ok: true, cancelled: true, host: host.name, hostLabel: host.label });
 }
 
 async function replaceActiveRun(runKey, res) {
@@ -1373,11 +1511,12 @@ const server = http.createServer((req, res) => {
   const authRoute = authRunnerFromPath(req.url);
   if (authRoute && req.method) {
     if (authRoute.error) return sendJson(res, 400, { error: authRoute.error });
+    const authPath = String(req.url).split('?')[0];
     if (req.method === 'POST') {
-      if (req.url.endsWith('/login')) return handleAuthLogin(req, res, authRoute.runner);
-      if (req.url.endsWith('/cancel')) return handleAuthCancel(req, res, authRoute.runner);
+      if (authPath.endsWith('/login')) return handleAuthLogin(req, res, authRoute.runner);
+      if (authPath.endsWith('/cancel')) return handleAuthCancel(req, res, authRoute.runner);
     }
-    if (req.method === 'GET' && req.url.endsWith('/status')) {
+    if (req.method === 'GET' && authPath.endsWith('/status')) {
       return handleAuthStatus(req, res, authRoute.runner);
     }
   }
