@@ -18,6 +18,7 @@ const sprintLib = require('./sprint');
 const { getRunner, listRunners, resolveRunnerModels, runnerSupportsModel } = require('./runners');
 const { modelList, joinModelList } = require('./model-list');
 const { normalizeOpenCodeSessionId, createOpenCodeSessionCapture } = require('./runners/opencode-session');
+const { createOpenCodeActivityTracker, BACKGROUND_WAIT_TIMEOUT_MS, formatBackgroundWaitTimeout } = require('./runners/opencode-activity');
 const paseoTransport = require('./paseo-transport');
 const hostsLib = require('./hosts');
 
@@ -2859,9 +2860,12 @@ async function spawnRunnerAttempt(project, rt, runner, options) {
     : '';
   let child;
   let paseoHandle = null;
+  let activityTracker = null;
+  let backgroundWaitTimedOut = false;
   if (paseoOn) {
     const onPaseoLog = (stream, chunk) => {
       if (rt.token !== token) return;
+      activityTracker?.push(stream, chunk);
       if (stream === 'out' && sessionCapture) {
         sessionCapture.push(chunk);
         noteSessionId(sessionCapture.sessionId);
@@ -2906,11 +2910,24 @@ async function spawnRunnerAttempt(project, rt, runner, options) {
   rt.child = child;
   rt.token += 1;
   const token = rt.token;
+  if (runner && runner.id === 'opencode') {
+    activityTracker = createOpenCodeActivityTracker({
+      timeoutMs: BACKGROUND_WAIT_TIMEOUT_MS,
+      onTimeout: ({ jobIds }) => {
+        if (rt.token !== token) return;
+        backgroundWaitTimedOut = true;
+        const jobs = jobIds.length ? ` (${jobIds.join(', ')})` : '';
+        appendLog(project.id, 'system', `OpenCode background wait timed out after ${formatBackgroundWaitTimeout(BACKGROUND_WAIT_TIMEOUT_MS)}${jobs}`);
+        try { child?.kill('SIGTERM'); } catch { /* already gone */ }
+      }
+    });
+  }
   if (rt.token !== tokenBeforeSpawn + 1) {
     // A stop/cancel landed while the stale-run cleanup awaited: the token bump
     // above would otherwise mask it and the fresh child would outlive the
     // stop as an orphan. Kill it now and bail before wiring anything up.
     try { child.kill('SIGTERM'); } catch { /* already gone */ }
+    activityTracker?.dispose();
     rt.child = null;
     rt.token += 1; // keep the killed child's close handler from respawning
     return;
@@ -2926,6 +2943,7 @@ async function spawnRunnerAttempt(project, rt, runner, options) {
 
   if (child.stdout) child.stdout.on('data', (chunk) => {
     if (rt.token !== token) return;
+    activityTracker?.push('out', chunk);
     if (sessionCapture) {
       sessionCapture.push(chunk);
       noteSessionId(sessionCapture.sessionId);
@@ -2935,17 +2953,25 @@ async function spawnRunnerAttempt(project, rt, runner, options) {
   });
   if (child.stderr) child.stderr.on('data', (chunk) => {
     if (rt.token !== token) return;
+    activityTracker?.push('err', chunk);
     rt.stepOutput += String(chunk);
     appendLog(project.id, 'err', chunk);
   });
   child.on('error', (error) => {
     if (rt.token !== token) return;
+    activityTracker?.dispose();
     rt.child = null;
     parkStepError(project, rt, phase, error.message);
   });
   child.on('close', (code) => {
     if (rt.token !== token) return;
+    activityTracker?.finish();
+    activityTracker?.dispose();
     rt.child = null;
+    if (backgroundWaitTimedOut) {
+      parkStepError(project, rt, phase, `OpenCode background wait timed out after ${formatBackgroundWaitTimeout(BACKGROUND_WAIT_TIMEOUT_MS)}`, { checkpoint: true });
+      return;
+    }
     // Keep rt.paseoAgentId: an errored step checkpoints it so a restart can
     // resume the same Paseo agent; stop()/shutdown clear it explicitly.
     // A narrow transient OpenCode transport failure resumes the SAME session
@@ -3959,7 +3985,10 @@ function pumpSprintWork(project, rt, capacity, options = {}) {
   while (started < capacity && rt.sprintPending.length) {
     const entry = rt.sprintPending.shift();
     const ok = startSprintRun(project, rt, entry, options);
-    if (ok) started += 1;
+    // A failed start already requeued the entry and set resumeAt. Retrying the
+    // same entry here would spin the event loop until HTTP requests starve.
+    if (!ok) break;
+    started += 1;
   }
   return started;
 }

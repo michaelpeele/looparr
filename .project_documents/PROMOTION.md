@@ -348,6 +348,125 @@ onto `master` by hand. Both paths require the verified sequence above.
   `npm run watchdog:check` steady. Nonfatal: active-run postcheck
   `fetch failed`, matching documented precedent.
 
+- 2026-11-29 — OpenRouter 402 quota misclassification mitigation. `npm test`
+  green, `git diff --check` clean. Focused tests: `test-rate-limit-detection`
+  rejected 24 false positives and detected 32 signatures;
+  `test-failure-classification` matched 28 classify cases, 16 transient-kill
+  cases, 11 transient-transport cases, 12 provider-failure cases, and 9
+  retry-after cases. A read-only probe of live 402 quota log text changed from
+  `isRateLimit:false`/`classify:"stop"`/`providerFailure:false` to
+  `isRateLimit:true`/`classify:"advance"`/`providerFailure:true`. Dry run at
+  23:36:42Z detected `container-hash-mismatch` for
+  `scripts/test-failure-classification.js`,
+  `scripts/test-rate-limit-detection.js`, `src/failure.js`, and
+  `src/runners/opencode.js`; no Docker call was made. `npm run restart:looparr`
+  at 23:36:50Z promoted through `systemd-run --user --unit=looparr-promote`
+  (run `ce3eeb90-542d-4254-87a5-a30768e623fe`), finished 23:37:20.247Z.
+  Status `result: "success"`, `phase: "done"`, `apiStateOk: true`,
+  `watchdogOk: true`, `error: null`. Image
+  `sha256:de00531c95ab5c22b90e52221f06a8f928ae2351c65f93e659cc98af1f8aebb7`,
+  container `6611cac2ffaddc78a541107483b49d32f460f19ae3e454b6f770b4770b1c4020`
+  running and healthy. The 132-file source manifest combined hash was
+  `9f09706f1fbb16e9d2ae96e04aeb70651b3565613e0f51b7b05a29af15603d07`; all
+  129 comparable local-to-container hashes matched. Served `/`, `/app.js`,
+  `/styles.css`, and `/favicon.svg` matched local `public/` by SHA-256; served
+  combined hash was
+  `16fa90a005e8e164bc84d1ec1d985fdd52ea9e5a2f3cd9806021ef0f461600eb`.
+  `/api/state` returned projects and settings; `npm run watchdog:check`
+  reported steady. Standby remained active, armed, and idle; host executor
+  health passed; prod stayed view-only with `LOOPARR_SELFHEAL` unset. Existing
+  parked cards were not mutated; their Retry/Start controls remain the recovery
+  path.
+
+- 2026-11-30 — Kilo sign-up auth capture and model-unavailable failover.
+  `npm test` green, `git diff --check` clean. Focused suites passed:
+  `test-auth-failures` (8 signatures plus Kilo sign-up cases),
+  `test-auth-login-ui`, `test-rate-limit-detection` (28 false positives
+  rejected, 38 signatures detected), and `test-auth-failures-engine` (auth
+  before rate-limit, signup failover guard, no-route backoff). A focused
+  `test-start-reseed` run was intermittently flaky twice, then passed; the
+  same test passed in a clean HEAD worktree with all changed source files and
+  local host config, so no A+B+C+D source regression was reproducible.
+  Dry run at 00:26:47Z detected `container-hash-mismatch` for
+  `scripts/test-auth-failures-engine.js`, `scripts/test-auth-failures.js`,
+  `scripts/test-rate-limit-detection.js`, `src/auth-failures.js`,
+  `src/engine.js`, `src/runners/kilo.js`, and `src/runners/opencode.js`; no
+  Docker call was made. `npm run restart:looparr` at 00:27:01Z promoted through
+  `systemd-run --user --unit=looparr-promote` (run
+  `a48169f5-ed8d-436a-a41c-7dbb17905123`), finished 00:27:28.145Z. Status
+  `result: "success"`, `phase: "done"`, `apiStateOk: true`, `watchdogOk: true`,
+  `error: null`. Image
+  `sha256:6ce4c010a0b925b8b00b8ab07ac968e64cd1deaf489e6f97f5335ea756ea2472`,
+  container `9e741fb9150d780a11a448d036939a8364d2e1be6581854cd7e4a35b525b9bac`
+  running and healthy. The 132-file source manifest combined hash was
+  `33ad6af91387a3db49984a021e9b0f483d110bc76eb247a9f421812f3e20368f`; all
+  129 comparable local-to-container hashes matched. Served `/`, `/app.js`,
+  `/styles.css`, and `/favicon.svg` matched local `public/`; served combined
+  hash was `16fa90a005e8e164bc84d1ec1d985fdd52ea9e5a2f3cd9806021ef0f461600eb`.
+  Independent `evaluatePromotionEvidence` verdict was `{"ok":true,"failures":[]}`;
+  `npm run watchdog:check` reported steady. Standby remained active, armed,
+  and idle; host executor health passed; prod stayed view-only with
+  `LOOPARR_SELFHEAL` unset. No API state was mutated; previously parked cards
+  had already moved to active/rateLimited states at query time.
+
+- 2026-11-30 — Home `Host Status` panel and active-work predicate fix.
+  `npm test` green, `git diff --check` clean. Focused
+  `node scripts/test-home-view.js` passed and verified the new `Host Status`
+  heading, `home-combos-status`, combined active predicate, usage bars, build
+  queue, and folded host chips. Dry run at 00:40:40Z detected expected
+  `container-hash-mismatch` for `public/app.js`, `public/index.html`, and
+  `scripts/test-home-view.js`, plus served `/` and `/app.js` mismatches; no
+  Docker call was made. `npm run restart:looparr` at 00:40:53Z rebuilt and
+  recreated through `systemd-run --user --unit=looparr-promote` (run
+  `13a6e004-ab39-4334-8829-3f35de695496`), finished 00:41:19.932Z. Compose
+  build/up, API/container health, and watchdog all passed, but the postcheck
+  failed on `[looparr] ERROR: 2 active runs for looparr after restart`; a
+  read-only `listActiveRuns()` immediately afterward returned `{}`, so the
+  condition was transient. A second `npm run restart:looparr` reconciled
+  idempotently: evidence check returned `{"ok":true,"failures":[]}`, current
+  source was already deployed, no rebuild ran, and status became
+  `runId=74257bfd-32b1-4960-ae5d-9a8637ebe5c9`, `phase="skip-evidence"`,
+  `result="skipped"`, `skipReason="skipped-already-deployed"`, `error=null`,
+  `apiStateOk=true`. Image
+  `sha256:6280a83431f6f83553f5f6fdd75b63c0a066b161cedbc28bae300feda8496b06`,
+  container `1ac17abc29cbe7a2bb368bbfa362040865bdf65c7818d8ff9a0e08e76f479b21`
+  running and healthy. The 132-file source manifest combined hash was
+  `61fbc06e2f9c9c14b5376fe6c8616687e894b62f1903a34086c418a2afc30f75`;
+  `evaluatePromotionEvidence` verdict was `{"ok":true,"failures":[]}`. Served
+  `/`, `/app.js`, `/styles.css`, and `/favicon.svg` matched local `public/`;
+  status served hash was
+  `278f22ab151ca70413e151d244f470e6b7d92ace05af3d4dbca37404d199a739`.
+  `npm run watchdog:check` reported steady. Standby remained active, armed,
+  and idle; host executor health passed; prod stayed view-only with
+  `LOOPARR_SELFHEAL` unset. No API state was mutated.
+
+- 2026-11-30 — Scriptable widget Home mirror, commit `f49b2d8`. Full `npm test`
+  passed in a native filesystem mirror of this checkout; host-only path stubs
+  were used there because `/tmp/opencode` is root-owned and `docker` is absent
+  from this agent host. `git diff --check` clean. Focused
+  `node scripts/test-widget-payload.js`, `node --check server.js`,
+  `node --check src/widget-payload.js`, and
+  `node --check widgets/ios/scriptable/looparr-meta-widget.js` passed. Dry run
+  at 01:30:17Z with `LOOPARR_BASE_URL=https://looparr.tail0307d.ts.net` and
+  `TMPDIR=/var/tmp/opencode` reported evidence failures
+  `container-not-running-healthy` and `container-hashes-unreadable`, then printed
+  `Dry run: Docker was not called.` The helper's preflight also cleared one
+  stale resume intent for project `83a4ecf4-8e6a-416d-9d13-98d9a08daf3e`; this
+  was an unintended API state mutation by the restart helper. Real
+  `npm run restart:looparr` at 01:30:39Z used `systemd-run --user
+  --unit=looparr-promote` (invocation `03909258454a4b9bb0c9471de2b38452`) and
+  failed at the build phase with status 127:
+  `docker: command not found`. Promotion status `runId=3791d323-de56-4d69-8f67-f272981f30e2`
+  ended `phase="build"`, `result="failed"`, `error="Docker build exited 127
+  (executor: systemd-run)."`, with no image id or container id. No container
+  source hashes, served asset hashes, or image id could be captured. Prod's
+  `/api/widget` still answered with `home=false`, confirming the old image is
+  live. `npm run watchdog:check` exited 127 because `docker` is missing.
+  Standby was already drifted at baseline (`state=stopped`, unit
+  `inactive`/`not-found`, executor unreachable) and could not be restored from
+  this host; it was left unchanged. Promotion remains blocked until a host with
+  Docker and executor connectivity runs the verified sequence.
+
 ## Idempotent, observable promotion (promotion-status.json)
 
 `npm run restart:looparr` is idempotent. Every run writes

@@ -160,3 +160,15 @@ Preserve that ready state before handoff.
 
 Canonical behavior remains in `SELFHEALING.md`. Canonical promotion rules remain
 in `.project_documents/PROMOTION.md`.
+
+## Observed drift on 2026-11-30
+
+At the widget-promotion handoff, `npm run selfheal:status` reported
+`state=stopped` with `docker=missing`, and the user unit was
+`inactive`/`not-found`. Standby API `127.0.0.1:4400` refused connections and
+host executor `172.17.0.1:4187` was unreachable. The one retained healer
+worktree from the previous round was left untouched. This state was pre-existing
+at the start of the widget task and could not be restored from the agent host
+because `docker` is absent; future sessions must treat standby as not ready
+until `npm run selfheal:restart` and the full ready-state checklist pass on a
+Docker-capable host.

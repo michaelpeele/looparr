@@ -16,6 +16,12 @@
     buildsHideAll: $('builds-hide-all'),
     buildsList: $('builds-list'),
     buildsStatus: $('builds-status'),
+    homeBuildsTabs: $('home-builds-tabs'),
+    homeBuildsActive: $('home-builds-active'),
+    homeBuildsHistory: $('home-builds-history'),
+    homeBuildsHideAll: $('home-builds-hide-all'),
+    homeBuildsList: $('home-builds-list'),
+    homeBuildsStatus: $('home-builds-status'),
     settingsForm: $('settings-form'),
     maxConcurrent: $('max-concurrent'),
     mode: $('mode'),
@@ -56,11 +62,6 @@
     hostHealth: $('host-health'),
     homeCombos: $('home-combos'),
     homeCombosStatus: $('home-combos-status'),
-    homeUsage: $('home-usage'),
-    homeUsageStatus: $('home-usage-status'),
-    homeBuildsList: $('home-builds-list'),
-    homeBuildsStatus: $('home-builds-status'),
-    homeHosts: $('home-hosts'),
     host: $('host'),
     projectHost: $('project-host'),
     drawerHost: $('drawer-host'),
@@ -238,7 +239,6 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
   // ids at all (Vibe offers its account's free-lane aliases).
   const MODEL_OPTIONS_BY_RUNNER = {
     opencode: [
-      'openrouter/minimax/minimax-m3.1-flash',
       'opencode/big-pickle',
       'opencode/tidepool-alpha-free',
       'opencode/hy4-flash-free',
@@ -1846,45 +1846,31 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
   }
 
   function renderHomeBuilds() {
-    if (!dom.homeBuildsList) return;
-    const data = app.builds || {};
-    const jobs = Array.isArray(data.jobs) ? data.jobs : [];
-    const running = data.running;
-    const queued = Number.isInteger(data.queued) ? data.queued : 0;
-    if (dom.homeBuildsStatus) {
-      const parts = [running ? `building ${running.project || running.id}` : 'idle'];
-      if (queued) parts.push(`${queued} queued`);
-      dom.homeBuildsStatus.textContent = parts.join(' · ');
-    }
-    const visible = jobs.filter((job) => job.status === 'queued' || job.status === 'running');
-    if (!visible.length) {
-      dom.homeBuildsList.innerHTML = '<p class="muted">Nothing queued or running.</p>';
-      return;
-    }
-    dom.homeBuildsList.innerHTML = visible.slice(0, BUILD_VIEW_LIMIT).map((job) => {
-      const memory = job.waitingForMemoryMb ? ` · waiting for memory (${job.waitingForMemoryMb} MB)` : '';
-      return [
-        `<div class="build-row" data-status="${esc(job.status)}">`,
-        '<div class="build-main">',
-        `<strong>${esc(job.project || job.id)}</strong>`,
-        `<span class="build-command">${esc(job.command || '')}</span>`,
-        '</div>',
-        `<span class="build-state" data-state="${esc(job.status)}">${esc(job.status)}</span>`,
-        `<span class="build-meta muted">${esc(buildElapsed(job))}${esc(memory)}</span>`,
-        '</div>'
-      ].join('');
-    }).join('');
+    // Home uses the same build card as Projects: tabs, hide-all, log, and cancel
+    // share one view/hide state. Only the panel span differs, not the rows.
+    renderBuilds(app.builds || {});
   }
 
   function renderHome(state) {
     if (dom.homeCombos) {
       const projects = (state && state.projects) || [];
-      // Only work actually in flight: running and holding a worker slot.
-      // Idle projects and projects parked awaiting a slot never appear here.
-      const active = projects.filter((project) => project.status === 'running'
-        && project.awaitingSlot !== true);
+      const rotation = (state && state.rotation) || {};
+      const coolingById = rotation.cooling || {};
+      const coolingByHost = rotation.hosts || {};
+      const modelCooling = (id, hostKey) => {
+        const byHost = coolingByHost[hostKey] || {};
+        const raw = Math.max(Number(byHost[id]) || 0, Number(coolingById[id]) || 0);
+        return raw > Date.now();
+      };
+      // Only work actually in flight with an attached, non-cooled model.
+      // Rate-limited models stay out until their backoff window ends.
+      const active = projects.filter((project) => (project.active === true || project.status === 'running')
+        && project.awaitingSlot !== true
+        && project.status !== 'rateLimited'
+        && project.activeModel
+        && !modelCooling(project.activeModel, project.activeHost || project.effectiveHost || 'local'));
       if (!active.length) {
-        dom.homeCombos.innerHTML = '<p class="muted">No active combos. Start a project to see it here.</p>';
+        dom.homeCombos.innerHTML = '<p class="muted">No active models. Running work appears here.</p>';
       } else {
         // Group the active projects by the host doing the work so each host
         // renders one condensed block with its own usage bars and aligned rows.
@@ -1899,24 +1885,26 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
           const host = hostMap.get(hostKey) || {};
           const health = host.health || {};
           const hostLabel = hostLabelFor(hostKey);
+          const hostStatus = health.ok === true ? 'ok' : health.ok === false ? 'down' : 'unknown';
           const rows = hostProjects.map((project) => {
-            // Model in use, or the literal "idle" when no model is attached.
-            const model = project.activeModel || 'idle';
-            // During a running step nextPhase holds the phase being worked.
-            const phaseKey = project.nextPhase || '';
-            const phase = STATUS[phaseKey] ? STATUS[phaseKey][0] : (phaseKey || 'idle');
+            const model = project.activeModel;
+            const phaseInfo = statusInfo(project);
+            const taskId = `home-task-${encodeURIComponent(String(project.id || hostKey))}`;
             const task = project.currentTask
-              ? `<span class="home-combo-task">${esc(project.currentTask)}</span>`
+              ? `<span class="task-detail-wrap home-combo-task" data-project-id="${esc(project.id || '')}" data-task-field="current">`
+                + `<span class="task-detail-text task-detail-clamped" id="${taskId}">${esc(project.currentTask)}</span>`
+                + `<button class="task-expand-toggle" type="button" aria-controls="${taskId}" aria-expanded="false" aria-label="Expand current task" title="Expand current task" hidden>▼</button>`
+                + '</span>'
               : '<span class="home-combo-task muted">no current task</span>';
             return `<div class="home-combo">`
               + `<span class="home-combo-model" title="${esc(model)}">${esc(model)}</span>`
-              + `<span class="home-combo-phase">${esc(phase)}</span>`
+              + `<span class="badge ${phaseInfo.cls} home-combo-phase" title="${esc(phaseInfo.label)}">${esc(phaseInfo.label)}</span>`
               + task
               + '</div>';
           }).join('');
           return `<div class="home-host-group">`
             + `<div class="home-host-head">`
-            + `<span class="home-host-name" title="${esc(hostLabel)}">${esc(hostLabel)}</span>`
+            + `<span class="home-host-name host-${hostStatus}" title="${esc(hostLabel)} · ${esc(hostStatus)}">${esc(hostLabel)} · ${esc(hostStatus)}</span>`
             + `<div class="home-host-bars">`
             + usageBar('temp', health.temp)
             + usageBar('cpu', health.cpu)
@@ -1928,25 +1916,14 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
             + `<div class="home-host-rows">${rows}</div>`
             + '</div>';
         }).join('');
+        for (const button of dom.homeCombos.querySelectorAll('.task-expand-toggle')) bindTaskToggle(button);
+        syncAllTaskExpansion();
       }
       if (dom.homeCombosStatus) {
         dom.homeCombosStatus.textContent = active.length ? `${active.length} active` : 'idle';
       }
     }
     renderHomeBuilds();
-    if (dom.homeHosts) {
-      const hosts = app.hosts || [];
-      const html = hosts.map((host) => {
-        const status = host.health && host.health.ok === true
-          ? 'ok'
-          : host.health && host.health.ok === false ? 'down' : 'unknown';
-        return `<span class="runner-model host-${status}">${esc(host.label || host.name)} · ${esc(status)}</span>`;
-      }).join('') || '<span class="runner-status-empty">No hosts configured</span>';
-      if (dom.homeHosts.dataset.markup !== html) {
-        dom.homeHosts.dataset.markup = html;
-        dom.homeHosts.innerHTML = html;
-      }
-    }
   }
 
   async function refreshHosts(force = false) {
@@ -1997,46 +1974,53 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
   }
 
   function renderBuildTabs() {
-    if (!dom.buildsActive || !dom.buildsHistory) return;
     const active = buildsView === 'active';
-    dom.buildsActive.setAttribute('aria-selected', String(active));
-    dom.buildsHistory.setAttribute('aria-selected', String(!active));
-    dom.buildsActive.classList.toggle('active', active);
-    dom.buildsHistory.classList.toggle('active', !active);
+    for (const [activeButton, historyButton] of [
+      [dom.buildsActive, dom.buildsHistory],
+      [dom.homeBuildsActive, dom.homeBuildsHistory]
+    ]) {
+      if (!activeButton || !historyButton) continue;
+      activeButton.setAttribute('aria-selected', String(active));
+      historyButton.setAttribute('aria-selected', String(!active));
+      activeButton.classList.toggle('active', active);
+      historyButton.classList.toggle('active', !active);
+    }
   }
 
   function renderBuildHideAll() {
     if (!dom.buildsHideAll) return;
     dom.buildsHideAll.hidden = buildsView !== 'history';
     dom.buildsHideAll.disabled = buildsHidingAll || buildsHideableIds.length === 0;
+    if (dom.homeBuildsHideAll) {
+      dom.homeBuildsHideAll.hidden = buildsView !== 'history';
+      dom.homeBuildsHideAll.disabled = buildsHidingAll || buildsHideableIds.length === 0;
+    }
   }
 
   function renderBuilds(data) {
-    if (!dom.buildsList) return;
+    const lists = [dom.buildsList, dom.homeBuildsList].filter(Boolean);
+    const statuses = [dom.buildsStatus, dom.homeBuildsStatus].filter(Boolean);
+    if (!lists.length) return;
     renderBuildTabs();
     const jobs = data && Array.isArray(data.jobs) ? data.jobs : [];
     const running = data && data.running;
     const queued = data && Number.isInteger(data.queued) ? data.queued : 0;
-    if (dom.buildsStatus) {
-      const parts = [running ? `building ${running.project || running.id}` : 'idle'];
-      if (queued) parts.push(`${queued} queued`);
-      if (data && Number.isInteger(data.memAvailableMb)) parts.push(`${data.memAvailableMb} MB free`);
-      if (data && Number.isInteger(data.minMemMb)) parts.push(`floor ${data.minMemMb} MB`);
-      if (data && data.error) parts.push(String(data.error));
-      dom.buildsStatus.textContent = parts.join(' · ');
-    }
+    const parts = [running ? `building ${running.project || running.id}` : 'idle'];
+    if (queued) parts.push(`${queued} queued`);
+    if (data && Number.isInteger(data.memAvailableMb)) parts.push(`${data.memAvailableMb} MB free`);
+    if (data && Number.isInteger(data.minMemMb)) parts.push(`floor ${data.minMemMb} MB`);
+    if (data && data.error) parts.push(String(data.error));
+    const statusText = parts.join(' · ');
+    for (const status of statuses) status.textContent = statusText;
     const visible = jobs.filter((job) => (buildsView === 'history'
       ? FINISHED_BUILD_STATES.has(job.status) && !job.hidden
       : job.status === 'queued' || job.status === 'running'));
     buildsHideableIds = buildsView === 'history' ? visible.map((job) => job.id) : [];
     renderBuildHideAll();
-    if (!visible.length) {
-      dom.buildsList.innerHTML = buildsView === 'history'
-        ? '<p class="muted">No visible build history. Finished builds stay here until hidden.</p>'
-        : '<p class="muted">Nothing queued or running. Image builds are submitted here instead of running inside a step.</p>';
-      return;
-    }
-    dom.buildsList.innerHTML = visible.slice(0, BUILD_VIEW_LIMIT).map((job) => {
+    const emptyHtml = buildsView === 'history'
+      ? '<p class="muted">No visible build history. Finished builds stay here until hidden.</p>'
+      : '<p class="muted">Nothing queued or running. Image builds are submitted here instead of running inside a step.</p>';
+    const rowsHtml = visible.length ? visible.slice(0, BUILD_VIEW_LIMIT).map((job) => {
       const cancellable = job.status === 'queued' || job.status === 'running';
       const memory = job.waitingForMemoryMb ? ` · waiting for memory (${job.waitingForMemoryMb} MB)` : '';
       const error = job.error ? `<span class="build-error">${esc(job.error)}</span>` : '';
@@ -2057,22 +2041,27 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
         '<pre class="build-log" hidden></pre>',
         '</div>'
       ].join('');
-    }).join('');
-    for (const id of openBuildLogs) {
-      const row = Array.from(dom.buildsList.querySelectorAll('[data-build-id]'))
-        .find((entry) => entry.dataset.buildId === id);
-      if (row) void fillBuildLog(row, id);
+    }).join('') : emptyHtml;
+    for (const list of lists) {
+      list.innerHTML = rowsHtml;
+      for (const id of openBuildLogs) {
+        const row = Array.from(list.querySelectorAll('[data-build-id]'))
+          .find((entry) => entry.dataset.buildId === id);
+        if (row) void fillBuildLog(row, id);
+      }
     }
   }
 
   function refreshBuilds() {
-    if (!dom.buildsList) return Promise.resolve();
+    const lists = [dom.buildsList, dom.homeBuildsList].filter(Boolean);
+    const statuses = [dom.buildsStatus, dom.homeBuildsStatus].filter(Boolean);
+    if (!lists.length) return Promise.resolve();
     return api('/api/builds').then((payload) => {
       app.builds = payload;
       renderBuilds(payload);
-      renderHomeBuilds();
     }).catch((error) => {
-      if (dom.buildsStatus) dom.buildsStatus.textContent = error.message || 'build queue unavailable';
+      const message = error.message || 'build queue unavailable';
+      for (const status of statuses) status.textContent = message;
     });
   }
 
@@ -2125,29 +2114,35 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
   }
 
   function bindBuildTabs() {
-    if (!dom.buildsTabs || dom.buildsTabs.dataset.bound === '1') return;
-    dom.buildsTabs.dataset.bound = '1';
-    if (dom.buildsActive) dom.buildsActive.addEventListener('click', () => setBuildsView('active'));
-    if (dom.buildsHistory) dom.buildsHistory.addEventListener('click', () => setBuildsView('history'));
+    for (const tabs of [dom.buildsTabs, dom.homeBuildsTabs]) {
+      if (!tabs || tabs.dataset.bound === '1') continue;
+      tabs.dataset.bound = '1';
+      tabs.querySelectorAll('[data-build-view]').forEach((button) => {
+        button.addEventListener('click', () => setBuildsView(button.dataset.buildView));
+      });
+    }
   }
 
   function bindBuilds() {
     bindBuildTabs();
-    if (dom.buildsHideAll && dom.buildsHideAll.dataset.bound !== '1') {
-      dom.buildsHideAll.dataset.bound = '1';
-      dom.buildsHideAll.addEventListener('click', () => { void hideAllBuilds(); });
+    for (const button of [dom.buildsHideAll, dom.homeBuildsHideAll]) {
+      if (!button || button.dataset.bound === '1') continue;
+      button.dataset.bound = '1';
+      button.addEventListener('click', () => { void hideAllBuilds(); });
     }
-    if (!dom.buildsList || dom.buildsList.dataset.bound === '1') return;
-    dom.buildsList.dataset.bound = '1';
-    dom.buildsList.addEventListener('click', (event) => {
-      const row = event.target.closest('[data-build-id]');
-      if (!row) return;
-      const action = event.target.closest('[data-build-action]');
-      if (!action) return;
-      if (action.dataset.buildAction === 'log') toggleBuildLog(row, row.dataset.buildId);
-      if (action.dataset.buildAction === 'cancel') cancelBuild(row.dataset.buildId);
-      if (action.dataset.buildAction === 'hide') hideBuild(row.dataset.buildId);
-    });
+    for (const list of [dom.buildsList, dom.homeBuildsList]) {
+      if (!list || list.dataset.bound === '1') continue;
+      list.dataset.bound = '1';
+      list.addEventListener('click', (event) => {
+        const row = event.target.closest('[data-build-id]');
+        if (!row) return;
+        const action = event.target.closest('[data-build-action]');
+        if (!action) return;
+        if (action.dataset.buildAction === 'log') toggleBuildLog(row, row.dataset.buildId);
+        if (action.dataset.buildAction === 'cancel') cancelBuild(row.dataset.buildId);
+        if (action.dataset.buildAction === 'hide') hideBuild(row.dataset.buildId);
+      });
+    }
   }
 
   function updateHostSummary(state) {

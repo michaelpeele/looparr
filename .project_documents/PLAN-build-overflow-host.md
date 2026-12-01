@@ -70,6 +70,16 @@ build for Curatarr (477 MB image) or splitarr (921 MB) is the worst case.
 - smolpp-ai today: 178 GB free on `/`, ~5.2 GB `MemAvailable`, 4 cores, **no
   `docker` binary and no daemon**. Its view of the projects tree is an sshfs
   mount of pi-docker, so source must be rsynced to local disk before building.
+- The two boxes sit in the same cabinet on one D-Link 8-port 1 GbE switch:
+  `eth0` is 1000 Mb/s full duplex on both, `tailscale ping` reports a direct
+  path (`192.168.1.202:41641`, 1 ms), and there is no WAN hop on this leg. That
+  is the leg the design needs; the 415 kB/s tailnet hairpin applies to
+  raspberrypi on 192.168.4.0/22, not here.
+- `ssh 192.168.1.202` from pi-docker does **not** work, and that is expected:
+  pi-docker accepts Tailscale subnet routes (`RouteAll: true`), so its table 52
+  carries `192.168.1.202/32 dev tailscale0` and even a LAN-IP SSH is carried
+  inside WireGuard, where port 22 has no listener. Use the `smolpp-ai` name —
+  its direct path already runs over that same switch.
 - raspberrypi is not a candidate: no Docker, 2.0 GB free on a 29.5 GB SD card,
   and it already carries the ESP toolchains and agent load. SD-card write
   amplification alone rules it out.
@@ -138,10 +148,12 @@ timeout, with the phase recorded on the job (`phase: syncing|building|returning`
 3. **Returning** — `docker save <image:tag>` on the overflow host, streamed into
    `ssh pi-docker docker load`, then record the returned image id on the job.
    Sizes observed so far: looparr 339 MB, Curatarr API 477 MB, splitarr 921 MB.
-   At LAN speed (18.7–25.4 MB/s measured pi-docker ↔ NAS) that is ~20–50 s; it
-   is not viable over the slow tailnet hairpin (415 kB/s) that currently
-   separates the 192.168.4.0/22 Pi from the 192.168.1.0/24 hosts, so a
-   throughput preflight is part of the acceptance gate.
+   Measured over the shared 1 GbE switch, the image transfer is ~10–13 s for
+   the largest of those — but only when pi-docker has CPU headroom. The same
+   stream stalled to ~5 MB/s and hung outright while the agents held pi-docker
+   at load 5.9 on four cores (see the numbers under Verification). So the
+   return step must stream with a retry and a bounded timeout rather than one
+   long-lived pipe, and the preflight has to be measured under agent load.
 
 `docker compose build` on a remote daemon builds nested `build:` services but
 resolves bind mounts for `up` on the remote host, so compose stays a *build*
@@ -193,7 +205,7 @@ pi-docker is short on memory, and agents must not try to choose a host, call
 | Raise `maxConcurrent` / drop the memory guard | Rejected. pi-docker has ~2.5 GB available and 4.9 GB swap in use; two concurrent builds would OOM the agents. |
 | Independent queue on each host, UI merges both | Rejected. Two sources of truth, duplicate ids, two "cancel" targets, and no global memory accounting. |
 | `DOCKER_HOST=ssh://…` / `docker --context` from the existing queue | Viable and less code, but cancel leaves a remote BuildKit job running, the image lands only on the overflow daemon, and compose bind-mount paths become ambiguous. Kept as the fallback if phase 1 proves too heavy. |
-| rsync + named remote unit + `save`/`load` (recommended) | Explicit cancel, plain log streaming, warm remote cache, no new queue, no registry. Costs a source sync (~10 s on LAN) and an image transfer (~20–50 s). |
+| rsync + named remote unit + `save`/`load` (recommended) | Explicit cancel, plain log streaming, warm remote cache, no new queue, no registry. Costs a source sync (~3 s for a 207 MB tree at 75 MB/s) and an image transfer (~10–13 s at 1 GbE). |
 | Build on raspberrypi | Rejected. No Docker, 2.0 GB free disk, SD-card wear, already hosts the toolchains. |
 | Registry (GHCR or a local `registry:2`) | Phase 2. Removes `save`/`load` and gives tag-based handoff, but adds a service, credentials and cleanup. |
 
@@ -231,7 +243,8 @@ pi-docker is short on memory, and agents must not try to choose a host, call
   10 s and frees the slot.
 - Executor restart leaves no running job and no orphaned remote unit.
 - Image throughput preflight: `save` + `load` of the splitarr image (921 MB)
-  completes in under 90 s on the real network path, or the host is not enabled.
+  completes in under 90 s over the real switch **while pi-docker's agents are
+  running**, or the host is not enabled. An idle-only number is not the gate.
 - A returned image runs on pi-docker (`docker run --rm <image> <smoke command>`
   or the project's compose health check) before any promotion uses it.
 - `npm test` and `git diff --check` clean; sandbox-first per `AGENTS.md`.
@@ -242,8 +255,15 @@ pi-docker is short on memory, and agents must not try to choose a host, call
    implementations, no ssh, no Docker) and `node scripts/test-build-queue.js`.
 2. Host facts: `ssh smolpp-ai 'docker version && free -m && df -h /var/tmp'` and
    a timed `rsync --dry-run` of the largest project.
-3. Network gate: `dd`/`pv` a 500 MB `docker save` stream both directions
-   between pi-docker and smolpp-ai; record MB/s in this file.
+3. Network gate: `dd if=/dev/zero bs=1M count=400 2>/dev/null | ssh smolpp-ai
+   'cat > /dev/null'`, both directions, once with the box idle and once with
+   the agents running; record MB/s in this file. (`pv` and `socat` are not
+   installed on pi-docker; `rsync` and `nc` are.)
+   Baseline measured 2026-11-28 on the shared switch: 400 MB in 4.10 s
+   (97.7 MB/s), 100 MB in 1.35 s (73.8 MB/s), 100 MB in 1.50 s (66.8 MB/s).
+   Interleaved runs stalled at a timeout (20 s, ~5 MB/s) while pi-docker sat at
+   load 5.92 / 3.1 GB available; `tailscale ping` stayed at 1 ms throughout, so
+   the variance is sender CPU, not the link or the switch.
 4. Real build in sandbox mode: enable the host, queue Curatarr's
    `docker compose build` with `"host":"smolpp-ai"`, watch `phase` go
    syncing → building → returning, then `docker run` the returned image on
@@ -257,9 +277,17 @@ pi-docker is short on memory, and agents must not try to choose a host, call
   the `docker` group. Idle daemon cost on an 8 GB Pi is small but real, and the
   box also runs agents — hence the 1500 MB overflow floor and `enabled: false`
   by default.
-- Is the pi-docker ↔ smolpp-ai path actually LAN, or does it hairpin like the
-  raspberrypi tailnet route? The 415 kB/s measurement would make image return
-  unusable, and the design would then need the registry option or stay local.
+- Resolved: the pi-docker ↔ smolpp-ai leg is LAN (one 1 GbE switch, direct
+  Tailscale path, 1 ms) and fast enough for `save`/`load` even at the 921 MB
+  image size. The remaining risk is not the link but pi-docker's own CPU: the
+  executor, ssh and tailscaled all compete with the agents for four cores, so
+  the sync and return phases need per-phase retry and should carry their byte
+  counts on the job so a slow run is diagnosable from `/api/builds` alone.
+- Optional follow-up, not a prerequisite: routing `192.168.1.202` over `eth0`
+  instead of WireGuard would take one CPU-bound hop out of the transfer. Doing
+  that means changing Tailscale subnet-route advertisement (`RouteAll` is on
+  for raspberrypi's 192.168.4.0/22), so it is not worth touching unless the
+  preflight fails under load.
 - Should a local build that is already *running* be pre-empted when memory
   drops, or only new jobs diverted? Proposal: only new jobs; pre-emption is a
   separate change with its own restart semantics.

@@ -12,7 +12,7 @@ const { loadDotEnv } = require('../env-file');
 // 4096) can require a password. The dev engine does not load the whole .env
 // (that would flip unrelated flags such as LOOPARR_EXECUTOR_URL), so pull in
 // only the attach password before any child inherits process.env.
-loadDotEnv(path.join(__dirname, '..', '..', '.env'), { keys: ['OPENCODE_PASSWORD', 'OPENROUTER_API_KEY'] });
+loadDotEnv(path.join(__dirname, '..', '..', '.env'), { keys: ['OPENCODE_PASSWORD'] });
 
 const SERVER_PORT = 4096;
 const SERVER_URL = `http://localhost:${SERVER_PORT}`;
@@ -26,9 +26,6 @@ const BRIDGE_CLIENT = path.join(__dirname, '..', '..', 'scripts', 'bridge-client
 // Ids OpenCode can resolve. Keep in step with the equivalent default settings
 // and `public/app.js`; the Kilo Gateway ids belong to the Kilo CLI runner.
 const MODELS = [
-  // OpenRouter Black Friday promo: keep MiniMax M3.1 Flash first while active.
-  // OPENROUTER_API_KEY is loaded above from .env, never stored in configs.
-  'openrouter/minimax/minimax-m3.1-flash',
   // The account's free draft model despite the missing `-free` suffix; the
   // settings default and `src/config.js` both rely on it resolving here.
   'opencode/big-pickle',
@@ -229,7 +226,7 @@ function buildCommand({ prompt, cwd, url = SERVER_URL, files = [], model = '', r
   };
 }
 
-const RATE_LIMIT_PATTERN = /\b(?:HTTP(?:\/[\d.]+)?|status|code)["']?[\s:=]+429\b|\b429[\s\]:.+-]+(?:too\s+many\s+requests|rate[\s-]?limit|quota|usage\s+limit|tokens\s+per\s+minute|throttl)|\b(?:too\s+many\s+requests|quota\s+(?:exceeded|reached)|usage\s+limit\s+(?:exceeded|reached)|rate[\s-]?limit\s+(?:exceeded|reached|error)|tokens\s+per\s+minute\s+limit\s+(?:exceeded|reached)|throttl(?:e|ed|ing)\s+(?:error|limit|request)|budget\s+(?:exhausted|exceeded)|max[\s-]?price\s+(?:exceeded|reached)|spend(?:ing)?\s+limit\s+(?:exceeded|reached))\b/i;
+const RATE_LIMIT_PATTERN = /\b(?:HTTP(?:\/[\d.]+)?|status(?:Code)?|code)["']?[\s:=]+429\b|\b429[\s\]:.+-]+(?:too\s+many\s+requests|rate[\s-]?limit|quota|usage\s+limit|tokens\s+per\s+minute|throttl)|\b(?:too\s+many\s+requests|quota\s+(?:exceeded|reached)|usage\s+limit\s+(?:exceeded|reached)|rate[\s-]?limit\s+(?:exceeded|reached|error)|tokens\s+per\s+minute\s+limit\s+(?:exceeded|reached)|throttl(?:e|ed|ing)\s+(?:error|limit|request)|budget\s+(?:exhausted|exceeded)|max[\s-]?price\s+(?:exceeded|reached)|spend(?:ing)?\s+limit\s+(?:exceeded|reached))\b|requires\s+more\s+credits|can\s+only\s+afford\s+\d[\d,]*(?:\s+tokens?)?|would\s+exceed\s+your\s+available\s+credits|in[\s-]?flight\s+requests\s+settle/i;
 
 // Git metadata is not runner output: an agent that commits (or diffs) inside a
 // step prints commit messages and hunks to stderr, and those can quote 429
@@ -262,6 +259,14 @@ function rateLimitSignalText(text) {
 
 function isRateLimit(text) {
   return RATE_LIMIT_PATTERN.test(rateLimitSignalText(text));
+}
+
+// A route/model rejection is a provider signal, not a usage-limit signal.
+// Treat it separately so the engine can cool that model and choose another.
+const MODEL_FAILURE_PATTERN = /\bprovider\.no-route\b|\bModel unavailable\s*:/i;
+
+function isModelFailure(text) {
+  return MODEL_FAILURE_PATTERN.test(rateLimitSignalText(text));
 }
 
 function requestExecutor(pathname, payload) {
@@ -391,6 +396,7 @@ module.exports = {
   sanitizePaseoModelId,
   buildPaseoMetadata,
   isRateLimit,
+  isModelFailure,
   cancelStaleRuns,
   listActiveRuns,
   shutdown

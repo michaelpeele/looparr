@@ -187,6 +187,40 @@ const STATUS_FIELDS = [
     /process\.once\('SIGTERM'/,
     'signal path must write a terminal status'
   );
+  // Bounded HTTP plus rebuild-only recovery when API is wedged but no executor
+  // runs are active. A bare fetch here previously held the restart lock forever.
+  assert.match(
+    restartSource,
+    /const FETCH_TIMEOUT_MS = Number\(process\.env\.LOOPARR_FETCH_TIMEOUT_MS \|\| '5000'\)/,
+    'HTTP fetch timeout must default to 5000ms'
+  );
+  assert.match(restartSource, /async function fetchWithTimeout\(/, 'bounded fetch helper must exist');
+  assert.ok(
+    restartSource.includes('fetchWithTimeout(`${BASE_URL}/api/state`'),
+    'getState must use bounded fetch'
+  );
+  assert.ok(
+    restartSource.includes('fetchWithTimeout(`${baseUrl}${urlPath}`'),
+    'served-asset reads must use bounded fetch'
+  );
+  assert.match(restartSource, /async function readActiveExecutorRuns\(/, 'executor active gate must exist');
+  assert.ok(
+    restartSource.includes('active.activeCount === 0'),
+    'API-down recovery must require zero active executor runs'
+  );
+  assert.ok(
+    restartSource.includes("reportEvent('preflight-api-down-recovery'"),
+    'API-down recovery must be observable'
+  );
+  assert.ok(
+    restartSource.includes('Stale intent check skipped: API unavailable before rebuild.'),
+    'stale-intent check must be skipped when API is down'
+  );
+  assert.ok(
+    restartSource.includes('const active = await readActiveExecutorRuns();') &&
+      restartSource.includes('Active-run postcheck skipped:'),
+    'postcheck must use the bounded executor gate'
+  );
   console.log('static assertions: ok');
 })();
 

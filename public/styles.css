@@ -294,6 +294,9 @@ a { color: var(--accent); }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.home-host-name.host-ok { color: #4ade80; }
+.home-host-name.host-down { color: #fca5a5; }
+.home-host-name.host-unknown { color: var(--muted); }
 .home-host-bars {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
@@ -324,27 +327,29 @@ a { color: var(--accent); }
 }
 .home-combo-phase {
   grid-area: phase;
-  font-size: 12px;
-  color: var(--text);
+  display: inline-flex;
+  justify-self: end;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  max-width: 100%;
+  font-size: 12px;
 }
 .home-combo-task {
   grid-area: task;
-  font-size: 12px;
-  color: var(--muted);
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow: visible;
+  white-space: normal;
+  display: block;
 }
 .home-combo-task.muted { color: var(--muted); font-style: italic; }
-.home-usage { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; min-width: 0; }
-.home-usage-host { min-width: 0; padding: 10px 12px; border: 1px solid var(--border-soft); border-radius: var(--radius); background: rgba(14, 23, 38, 0.6); }
-.home-usage-name { display: block; font-size: 12px; font-weight: 600; margin-bottom: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.home-usage-bars { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.home-combo-task .task-detail-text { font-size: 12px; color: var(--muted); }
+.home-combo-task .task-expand-toggle {
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  min-height: 24px;
+  flex: 0 0 24px;
+  margin-left: 2px;
+}
 .usage-bar { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 11px; color: var(--muted); }
 .usage-bar-label { flex: 0 0 92px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .usage-bar-track { position: relative; flex: 1 1 auto; height: 8px; min-width: 0; border-radius: 999px; background: rgba(12, 19, 31, 0.8); overflow: hidden; }
@@ -1254,7 +1259,6 @@ body.plan-dragging .checklist { cursor: grabbing; }
 @media (max-width: 900px) {
   .host-strip { grid-template-columns: 1fr; }
   .runner-status { grid-template-columns: 1fr; }
-  .home-usage { grid-template-columns: 1fr; }
   .usage-bar-label { flex-basis: 78px; }
   .home-host-head { grid-template-columns: 1fr; gap: 8px; }
   .home-host-bars { grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); }

@@ -632,7 +632,7 @@ function assertServedAssets(indexHtml, appSource, cssSource) {
   assertIncludes(indexHtml, 'id="drawer-permanent-lift"', 'index drawer perm lift override');
   assertIncludes(indexHtml, 'id="save-block-policy"', 'index save block policy');
 
-  assertIncludes(appSource, "const VIEWS = ['projects', 'settings', 'add']", 'app view list');
+  assertIncludes(appSource, "const VIEWS = ['home', 'projects', 'settings', 'add']", 'app view list');
   assertIncludes(appSource, 'function showView(view)', 'app view switcher');
   assertIncludes(appSource, 'side-link[data-view]', 'app nav delegation');
   assertIncludes(appSource, 'drawerBlockThreshold', 'app threshold dom binding');

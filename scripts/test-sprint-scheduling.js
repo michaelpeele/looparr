@@ -256,6 +256,10 @@ function testEngineWiringAssertions() {
   const busyCount = (tick.match(/rt\.sprintRuns/g) || []).length + (src.match(/sprintRuns\.filter\(\(run\) => run\.child\)/g) || []).length;
   assertOk(busyCount >= 3, 'sprint children counted alongside rt.child in the worker cap');
   assertOk(tick.includes('sprintValidation') || tick.includes('pumpSprintWork'), 'tick pumps sprint work and counts the validation round');
+  const pumpStart = src.indexOf('function pumpSprintWork(');
+  assertOk(pumpStart !== -1, 'pumpSprintWork exists');
+  const pump = src.slice(pumpStart, src.indexOf('\nfunction ', pumpStart + 1));
+  assertOk(pump.includes('if (!ok) break;'), 'failed sprint start stops the pump instead of spinning on a requeued entry');
   const stopStart = src.indexOf('function stop(');
   const stop = src.slice(stopStart, src.indexOf('\nfunction ', stopStart + 1));
   assertOk(stop.includes('sprintRuns'), 'stop() tears down sprint children');

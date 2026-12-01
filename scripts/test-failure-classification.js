@@ -21,6 +21,10 @@ const cases = [
   ['advance', 'Error: Vibe budget exhausted.', {}],
   ['advance', 'max price exceeded', {}],
   ['advance', 'error: Free usage limit reached. Connect a provider or subscribe to OpenCode Go to keep going, or switch models.', {}],
+  ['advance', '{"type":"error","error":{"type":"provider.quota","status":402,"message":"This request requires more credits, or fewer max_tokens. You requested up to 131072 tokens, but can only afford 48954."}}', {}],
+  ['advance', '{"type":"error","error":{"type":"provider.quota","status":402,"message":"This request would exceed your available credits given your current in-flight requests. Retry after in-flight requests settle, or add credits."}}', {}],
+  ['stop', 'status: 402', {}],
+  ['stop', '{"status":402,"message":"Payment Required"}', {}],
   ['stop', 'Error: billing: subscription required', {}],
   ['stop', 'Error: 401 invalid api key', {}],
   ['stop', '401 unauthorized ... TLS handshake failed', {}],
@@ -100,12 +104,14 @@ const providerFailureCases = [
   'error: Free usage limit reached. Connect a provider or subscribe to OpenCode Go to keep going, or switch models.',
   'write EPROTO (SSL routines:unexpected eof while reading)',
   'Error: EPROTO: The TLS handshake failed. Does the server speak TLS on this port?',
-  'Error: 503 service unavailable'
+  'Error: 503 service unavailable',
+  '{"type":"error","error":{"type":"provider.quota","status":402,"message":"This request requires more credits, or fewer max_tokens. You requested up to 131072 tokens, but can only afford 48954."}}',
+  '{"type":"error","error":{"type":"provider.quota","status":402,"message":"This request would exceed your available credits given your current in-flight requests. Retry after in-flight requests settle, or add credits."}}'
 ];
 for (const text of providerFailureCases) {
   assert.equal(isProviderFailure(text, { isRateLimit }), true, `provider failure ${JSON.stringify(text)}`);
 }
-for (const text of ['', 'handoff missing', 'SyntaxError: unexpected token', 'Error: 401 invalid api key']) {
+for (const text of ['', 'handoff missing', 'SyntaxError: unexpected token', 'Error: 401 invalid api key', 'status: 402']) {
   assert.equal(isProviderFailure(text, { isRateLimit }), false, `not provider failure ${JSON.stringify(text)}`);
 }
 
@@ -125,4 +131,4 @@ for (const text of ['', 'HTTP 429 Too Many Requests', 'SyntaxError: unexpected t
   assert.equal(retryAfterMsFromText(text), null, `no retry-after ${JSON.stringify(text)}`);
 }
 
-console.log(`failure classification: ${cases.length} classify cases + ${transientCases.length + terminalKillCases.length + nonKillCases.length} transient-kill cases + ${transportCases.length + terminalTransportCases.length + 3} transient-transport cases matched, ${providerFailureCases.length + 4} provider-failure cases matched, ${retryAfterCases.length + 3} retry-after cases matched.`);
+console.log(`failure classification: ${cases.length} classify cases + ${transientCases.length + terminalKillCases.length + nonKillCases.length} transient-kill cases + ${transportCases.length + terminalTransportCases.length + 3} transient-transport cases matched, ${providerFailureCases.length + 5} provider-failure cases matched, ${retryAfterCases.length + 3} retry-after cases matched.`);

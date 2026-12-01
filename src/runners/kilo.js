@@ -92,6 +92,7 @@ module.exports = {
   buildCommand,
   buildPaseoMetadata,
   isRateLimit: opencode.isRateLimit,
+  isModelFailure: opencode.isModelFailure,
   cancelStaleRuns: opencode.cancelStaleRuns,
   listActiveRuns: opencode.listActiveRuns
 };

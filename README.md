@@ -460,4 +460,4 @@ looparr/
 
 ## Git
 
-The remote is <https://github.com/michaelpeele/looparr.git> (private). `master` is pushed to `origin`, and releases are annotated `v*` tags (currently `v1.1`). Add a remote only when you want to publish it; use the card up-arrow control for routine releases so the branch and tag are pushed together and the Docker publish workflow is triggered.
+The remote is <https://github.com/michaelpeele/looparr.git> (private). `master` is pushed to `origin`, and releases are annotated `v*` tags (currently `v1.2`). Add a remote only when you want to publish it; use the card up-arrow control for routine releases so the branch and tag are pushed together and the Docker publish workflow is triggered.

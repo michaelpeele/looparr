@@ -19,6 +19,7 @@ const BASE_URL = (
   process.env.LOOPARR_BASE_URL ||
   `http://127.0.0.1:${process.env.LOOPARR_LOCAL_PORT || '4188'}`
 ).replace(/\/$/, '');
+const FETCH_TIMEOUT_MS = Number(process.env.LOOPARR_FETCH_TIMEOUT_MS || '5000');
 
 // Compose runs as two distinct phases inside the same restart lock and
 // looparr-promote unit: a build phase bounded by COMPOSE_TIMEOUT_SECONDS, then
@@ -121,10 +122,97 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+// Every HTTP call used by the promotion helper must be bounded. A wedged
+// server with a full accept backlog otherwise leaves the restart lock held
+// forever, which also blocks the watchdog fix path.
+async function fetchWithTimeout(
+  url,
+  options = {},
+  timeoutMs = FETCH_TIMEOUT_MS,
+  fetchImpl = fetch
+) {
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+  try {
+    return await fetchImpl(url, { ...options, signal: controller.signal });
+  } catch (error) {
+    if (timedOut) throw new Error(`fetch timed out after ${timeoutMs}ms: ${url}`);
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function getState() {
-  const res = await fetch(`${BASE_URL}/api/state`, { headers: { Accept: 'application/json' } });
+  const res = await fetchWithTimeout(`${BASE_URL}/api/state`, {
+    headers: { Accept: 'application/json' }
+  });
   if (!res.ok) throw new Error(`GET /api/state failed (${res.status})`);
   return res.json();
+}
+
+function readExecutorToken() {
+  const envPath = path.join(REPO_ROOT, '.env');
+  if (!fs.existsSync(envPath)) return '';
+  const m = fs.readFileSync(envPath, 'utf8').match(/^LOOPARR_EXECUTOR_TOKEN\s*=\s*(.+)$/m);
+  if (!m) return '';
+  return m[1].trim().replace(/^['"]|['"]$/g, '');
+}
+
+function executorBaseUrls() {
+  const configured = process.env.LOOPARR_EXECUTOR_URL;
+  const candidates = configured
+    ? [configured.replace(/\/$/, '')]
+    : ['http://127.0.0.1:4187', 'http://172.17.0.1:4187'];
+  return [...new Set(candidates)];
+}
+
+// Returns the active-run list from whichever executor endpoint answers. The
+// host executor listens on the docker bridge address; the loopback address is
+// kept first for compatibility with older setups.
+async function readActiveExecutorRuns() {
+  const token = readExecutorToken();
+  if (!token) {
+    return { checked: false, activeCount: 0, looparrRuns: [], error: 'no LOOPARR_EXECUTOR_TOKEN in .env' };
+  }
+  let lastError = null;
+  for (const baseUrl of executorBaseUrls()) {
+    try {
+      const res = await fetchWithTimeout(`${baseUrl}/active`, {
+        headers: { authorization: `Bearer ${token}` }
+      });
+      if (!res.ok) {
+        lastError = new Error(`HTTP ${res.status} from ${baseUrl}`);
+        continue;
+      }
+      const activeList = await res.json();
+      if (!Array.isArray(activeList)) {
+        lastError = new Error(`unexpected /active response from ${baseUrl}`);
+        continue;
+      }
+      const looparrRuns = activeList.filter(
+        (run) => run && typeof run.cwd === 'string' && run.cwd.includes('looparr')
+      );
+      return {
+        checked: true,
+        activeCount: activeList.length,
+        looparrRuns,
+        url: baseUrl
+      };
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  return {
+    checked: false,
+    activeCount: 0,
+    looparrRuns: [],
+    error: lastError?.message || 'executor active check failed'
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -306,7 +394,7 @@ async function readServedHashes(baseUrl = BASE_URL, fetchImpl = fetch, repoRoot 
     const localFile = path.join(repoRoot, localRel);
     if (!fs.existsSync(localFile)) continue;
     try {
-      const res = await fetchImpl(`${baseUrl}${urlPath}`);
+      const res = await fetchWithTimeout(`${baseUrl}${urlPath}`, {}, FETCH_TIMEOUT_MS, fetchImpl);
       if (!res.ok) return { ok: false, hashes, failedPath: urlPath };
       hashes[urlPath] = { localRel, hash: sha256Buffer(Buffer.from(await res.arrayBuffer())) };
     } catch (error) {
@@ -876,36 +964,72 @@ async function main() {
   }
   if (preflightError || !state) {
     const message = preflightError?.message || 'API not ready after container recovery';
-    console.error(`[looparr] Preflight failed: ${message}`);
-    console.error('[looparr] No rebuild started. Start Looparr and retry.');
-    reportError('PREFLIGHT_FAILED', message);
-    updatePromotionStatus({
-      phase: 'preflight',
-      result: 'failed',
-      error: message,
-      finishedAt: new Date().toISOString()
-    });
-    process.exitCode = 1;
-    return;
+    const container = inspectLooparrDetails();
+    const active = await readActiveExecutorRuns();
+    if (
+      container &&
+      (container.state === 'running' || container.state === 'created') &&
+      active.checked &&
+      active.activeCount === 0
+    ) {
+      console.warn(
+        `[looparr] Preflight API unavailable (${message}); container ${container.state} exists ` +
+        `and executor has ${active.activeCount} active runs. Continuing with rebuild-only recovery.`
+      );
+      reportEvent('preflight-api-down-recovery', {
+        containerState: container.state,
+        executorUrl: active.url,
+        activeCount: active.activeCount
+      });
+      updatePromotionStatus({
+        phase: 'preflight',
+        result: 'running',
+        error: null,
+        containerId: container.containerId,
+        diagnostics: {
+          preflight: message,
+          executorUrl: active.url,
+          activeCount: active.activeCount
+        }
+      });
+    } else {
+      console.error(`[looparr] Preflight failed: ${message}`);
+      console.error('[looparr] No rebuild started. Start Looparr and retry.');
+      reportError('PREFLIGHT_FAILED', message, {
+        containerState: container?.state ?? null,
+        activeCheck: active.checked ? `ok:${active.activeCount}` : `unavailable:${active.error}`
+      });
+      updatePromotionStatus({
+        phase: 'preflight',
+        result: 'failed',
+        error: message,
+        finishedAt: new Date().toISOString()
+      });
+      process.exitCode = 1;
+      return;
+    }
   }
 
-  try {
-    const state = await getState();
-    if (clearStaleIntents(collectStaleIntents(state.projects))) {
-      console.log('[looparr] Cleared stale intents before restart.');
+  if (state) {
+    try {
+      if (clearStaleIntents(collectStaleIntents(state.projects))) {
+        console.log('[looparr] Cleared stale intents before restart.');
+      }
+    } catch (error) {
+      console.error(`[looparr] Stale intent check failed: ${error.message}`);
+      console.error('[looparr] No rebuild started.');
+      reportError('STALE_INTENT_CHECK_FAILED', error.message);
+      updatePromotionStatus({
+        phase: 'stale-intent-check',
+        result: 'failed',
+        error: error.message,
+        finishedAt: new Date().toISOString()
+      });
+      process.exitCode = 1;
+      return;
     }
-  } catch (error) {
-    console.error(`[looparr] Stale intent check failed: ${error.message}`);
-    console.error('[looparr] No rebuild started.');
-    reportError('STALE_INTENT_CHECK_FAILED', error.message);
-    updatePromotionStatus({
-      phase: 'stale-intent-check',
-      result: 'failed',
-      error: error.message,
-      finishedAt: new Date().toISOString()
-    });
-    process.exitCode = 1;
-    return;
+  } else {
+    console.log('[looparr] Stale intent check skipped: API unavailable before rebuild.');
   }
 
   // Pre-promote evidence check: skip the rebuild when the running container
@@ -1078,30 +1202,14 @@ async function main() {
   }
 
   try {
-    const executorUrl = process.env.LOOPARR_EXECUTOR_URL || 'http://127.0.0.1:4187';
-    const envPath = path.join(REPO_ROOT, '.env');
-    let token = '';
-    if (fs.existsSync(envPath)) {
-      const envText = fs.readFileSync(envPath, 'utf8');
-      const m = envText.match(/^LOOPARR_EXECUTOR_TOKEN\s*=\s*(.+)$/m);
-      if (m) token = m[1].trim().replace(/^['"]|['"]$/g, '');
-    }
-    if (token) {
-      const activeRes = await fetch(`${executorUrl}/active`, { headers: { authorization: `Bearer ${token}` } });
-      if (activeRes.ok) {
-        const activeList = await activeRes.json();
-        const looparrRuns = (Array.isArray(activeList) ? activeList : []).filter((a) => a && typeof a.cwd === 'string' && a.cwd.includes('looparr'));
-        if (looparrRuns.length > 1) {
-          console.error(`[looparr] ERROR: ${looparrRuns.length} active runs for looparr after restart`);
-          process.exitCode = 1;
-        } else {
-          console.log(`[looparr] Active runs for looparr project/cwd: ${looparrRuns.length}`);
-        }
-      } else {
-        console.error(`[looparr] Active check failed: HTTP ${activeRes.status}`);
-      }
+    const active = await readActiveExecutorRuns();
+    if (!active.checked) {
+      console.error(`[looparr] Active-run postcheck skipped: ${active.error}`);
+    } else if (active.looparrRuns.length > 1) {
+      console.error(`[looparr] ERROR: ${active.looparrRuns.length} active runs for looparr after restart`);
+      process.exitCode = 1;
     } else {
-      console.log('[looparr] Active-run postcheck skipped (no LOOPARR_EXECUTOR_TOKEN in .env)');
+      console.log(`[looparr] Active runs for looparr project/cwd: ${active.looparrRuns.length}`);
     }
   } catch (e) {
     console.error(`[looparr] Active-run postcheck failed: ${e.message}`);
