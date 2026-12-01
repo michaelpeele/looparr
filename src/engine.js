@@ -29,6 +29,8 @@ const LOG_LIMIT = 400;
 const CHECKPOINT_INTERVAL_MS = 30_000;
 // Opt-in sweep that re-checks errored projects for a late handoff.
 const HANDOFF_RECOVERY_INTERVAL_MS = 15_000;
+// Bounds automatic reseeds when a seed step exits without a handoff.
+const SEED_RESEED_LIMIT = 2;
 // Dev-only self-healing: exactly one worktree-isolated healer round per error.
 const HEALER_PHASE = 'selfheal';
 const HEALER_MAX_ROUNDS = 1;
@@ -221,6 +223,9 @@ function ensureRuntime(project) {
       // autoResume.RESUME_RETRY_LIMIT); the sanitized previous step output is
       // consumed once as prior-step prompt context. Both reset per restart.
       resumeRetryCount: 0,
+      // Bounded auto-reseed budget for a seed step that exits without a handoff.
+      // Persisted in the checkpoint; reset by a manual Start or a valid seed.
+      seedReseedCount: 0,
       // Bounded auto-requeue budget for transient SIGKILL/OOM/resource kills.
       // Persisted in the checkpoint; reset by a manual Retry/Start.
       transientKillRetryCount: 0,
@@ -1119,6 +1124,7 @@ function snapshotRuntime(project, rt) {
   }
   if (Number.isInteger(rt.modelIndex) && rt.modelIndex >= 0) snapshot.modelIndex = rt.modelIndex;
   if (Number.isInteger(rt.resumeRetryCount) && rt.resumeRetryCount >= 0) snapshot.resumeRetryCount = rt.resumeRetryCount;
+  if (Number.isInteger(rt.seedReseedCount) && rt.seedReseedCount >= 0) snapshot.seedReseedCount = rt.seedReseedCount;
   if (Number.isInteger(rt.transientKillRetryCount) && rt.transientKillRetryCount >= 0) snapshot.transientKillRetryCount = rt.transientKillRetryCount;
   if (Number.isInteger(rt.transientTransportRetryCount) && rt.transientTransportRetryCount >= 0) snapshot.transientTransportRetryCount = rt.transientTransportRetryCount;
   if (rt.transientTransportContinuePending === true) snapshot.transientTransportContinuePending = true;
@@ -2345,6 +2351,8 @@ function start(id, options = {}) {
     // ...and the transient-transport same-session continue budget.
     rt.transientTransportRetryCount = 0;
     rt.transientTransportContinuePending = false;
+    // A manual Retry/Start also re-arms the bounded seed-reseed budget.
+    rt.seedReseedCount = 0;
     // ...and the sprint provider-limit requeue budget.
     rt.sprintRateLimitRetries = 0;
     rt.resumeRetryLogDigest = '';
@@ -3235,7 +3243,18 @@ function handleClose(project, rt, code, task, phase, runner) {
     if (phase === 'seed' || phase === 'analyze') {
       let handoff = '';
       try { handoff = fs.readFileSync(promptFile, 'utf8').trim(); } catch { /* missing */ }
-      if (!handoff) throw new Error(`${phase} step did not write .looparr/next_prompt.txt`);
+      if (!handoff) {
+        if (phase === 'seed' && (rt.seedReseedCount || 0) < SEED_RESEED_LIMIT) {
+          rt.seedReseedCount = (rt.seedReseedCount || 0) + 1;
+          rt.currentTask = '';
+          rt.stepTask = null;
+          clearCheckpointIntent(project);
+          reseedMissingHandoff(project, rt, 'seed');
+          scheduleTick();
+          return;
+        }
+        throw new Error(`${phase} step did not write .looparr/next_prompt.txt`);
+      }
       const metaCheck = isMetaPromptHandoff(handoff);
       if (phase === 'analyze' && metaCheck.poisoned) {
         parkStepError(
@@ -3248,6 +3267,8 @@ function handleClose(project, rt, code, task, phase, runner) {
         appendLog(project.id, 'system', '✖ Analyze produced meta-prompt handoff; retrying analyze.');
         return;
       }
+      // A seed or analyze handoff that passes the checks clears the reseed budget.
+      rt.seedReseedCount = 0;
       stampHandoffTask(project, task.text);
       if (runner) authFailures.clear(runner.id, rt.activeHost || hostsLib.LOCAL_HOST);
       rt.nextPhase = phase === 'seed' ? 'analyze' : 'implement';
@@ -5197,6 +5218,7 @@ module.exports = {
   applyHandoffRecovery,
   runHandoffRecoverySweep,
   HANDOFF_RECOVERY_INTERVAL_MS,
+  SEED_RESEED_LIMIT,
   start,
   pause,
   stop,

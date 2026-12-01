@@ -333,4 +333,4 @@ Relevant files: `src/auth-failures.js` (new), `src/engine.js`, `src/failure.js`,
 - [x] Kilo gateway flow should show which host it is working on, it also keeps looping I tried 3 times in a row and it kept asking me to sign in and generating a new code each time
 - [x] If kilo needs an auth it should mark it unavailable in looparr until sign in is complete, it should also rotate to next model so progrsss continues. Once sign in is complete it should be added back to that hosts available models
 - [x] I want all hosts to appear on the home page with their stats. If they are idle show idle, if rate limited show that and same with error. I basically want to always be able to see if they are ok/online, the stat bars and what they are working on (or not if idle)
-- [ ] Review why some agents aren’t writing next prompt and correct
+- [x] Review why some agents aren’t writing next prompt and correct

@@ -36,6 +36,18 @@ const LEGACY_STORED_SEED_PROMPT_TEMPLATE = [
   'Do not edit plan.md. Do not implement code.'
 ].join('\n');
 
+const LEGACY_DEFAULT_SEED_PROMPT_TEMPLATE = [
+  'Looparr SEED step. Fresh session. Work only inside the current project directory.',
+  'Read the plan file at {{planPath}} if you need full plan context; the first unchecked task is already provided below.',
+  'First unchecked task: "{{task}}"',
+  '',
+  'Draft a concise analysis prompt for the next AI agent.',
+  'Make the draft restate the task, name the likely files, list risks, and include verification steps and commit scope.',
+  ...HANDOFF_VALIDATION_STEPS,
+  'Do not edit plan.md. Do not implement code.',
+  'Keep output compact to protect the context budget: never echo file contents, logs, plan text, or diffs; report decisions and results only.'
+].join('\n');
+
 const LEGACY_STORED_ANALYZE_PROMPT_TEMPLATE = [
   'Looparr ANALYZE step. Fresh session. Work only inside the current project directory.',
   'Task: "{{task}}"',
@@ -144,6 +156,7 @@ const DEFAULT_SEED_PROMPT_TEMPLATE = [
   '',
   'Draft a concise analysis prompt for the next AI agent.',
   'Make the draft restate the task, name the likely files, list risks, and include verification steps and commit scope.',
+  'Write the handoff file as your first action, before lengthy exploration, so a context limit cannot leave the step without a handoff.',
   ...HANDOFF_VALIDATION_STEPS,
   'Do not edit plan.md. Do not implement code.',
   'Keep output compact to protect the context budget: never echo file contents, logs, plan text, or diffs; report decisions and results only.'
@@ -358,7 +371,8 @@ const DEFAULT_SETTINGS = {
 const LEGACY_PROMPT_TEMPLATES = {
   seedPromptTemplate: [
     LEGACY_SEED_PROMPT_TEMPLATE,
-    LEGACY_STORED_SEED_PROMPT_TEMPLATE
+    LEGACY_STORED_SEED_PROMPT_TEMPLATE,
+    LEGACY_DEFAULT_SEED_PROMPT_TEMPLATE
   ],
   analyzePromptTemplate: [
     LEGACY_ANALYZE_PROMPT_TEMPLATE,
