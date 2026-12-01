@@ -1,15 +1,16 @@
 // looparr-meta-widget-loader
 // Installed copy of the Looparr meta widget. It fetches the widget body from
-// Looparr, caches the last good copy on the phone, and runs it, so a layout
-// change in the repository reaches the widget on its next refresh instead of
-// needing the whole script pasted into Scriptable again.
+// the repository, caches the last good copy on the phone, and runs it, so a
+// layout change reaches the widget on its next refresh instead of needing the
+// whole script pasted into Scriptable again.
 //
 // Install: put this file in Scriptable once, point the widget at it, and keep
 // the widget parameter as before (empty for the Home overview, a project id,
 // name or path for that card). The body it runs is
-// widgets/ios/scriptable/looparr-meta-widget.js in the Looparr repository.
+// widgets/ios/scriptable/looparr-meta-widget.js on the repository's default
+// branch; change SOURCE_URL only for a fork or another branch.
 
-const SOURCE_URL = 'https://looparr.tail0307d.ts.net/widgets/looparr-meta-widget.js';
+const SOURCE_URL = 'https://raw.githubusercontent.com/michaelpeele/looparr/master/widgets/ios/scriptable/looparr-meta-widget.js';
 const MARKER = '// looparr-meta-widget';
 const FAILURE_REFRESH_MINUTES = 5;
 const fm = FileManager.local();

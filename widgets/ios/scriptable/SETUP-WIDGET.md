@@ -13,12 +13,7 @@ Two widgets live here, plus the loader that keeps one of them current.
 ```
 GET /api/widget                     # default card
 GET /api/widget?project=<id|name|path>
-GET /widgets/looparr-meta-widget.js   # the widget body the loader runs
 ```
-
-The widget route serves `widgets/ios/scriptable/looparr-meta-widget.js` from the
-mounted checkout with `Cache-Control: no-cache`, so an edit reaches the widget
-after a `git pull` and needs no image rebuild.
 
 `/api/widget` returns `Cache-Control: no-store` JSON:
 
@@ -122,10 +117,10 @@ Rules worth knowing:
    `SOURCE_URL`, caches it at `Documents/looparr-meta-widget-source.js`, and
    builds the card.
 
-The loader reads `GET /widgets/looparr-meta-widget.js`, which serves
-`widgets/ios/scriptable/looparr-meta-widget.js` from the mounted checkout.
-Edit that file, commit, push, then `git pull` in the checkout: the next refresh
-runs the new layout with no rebuild and nothing pasted into Scriptable. Only
+The loader reads `widgets/ios/scriptable/looparr-meta-widget.js` from this
+repository's default branch. Edit that file, commit, push: the next refresh runs
+the new layout with nothing pasted into Scriptable. GitHub's edge cache can keep
+a body for a few minutes, so allow for that before expecting a change. Only
 `BASE_URL` in the body and `SOURCE_URL` in the loader are set by hand.
 
 Server-owned card data — status text, colors, retry countdown, runner line,
@@ -177,8 +172,8 @@ data, so the widget can trail the dashboard by a few minutes.
 3. Run `node scripts/test-widget-payload.js`, `node scripts/test-widget-home.js`,
    and `npm test`, then
    `npm run restart:looparr` so the container serves the new payload.
-4. Commit and push, then `git pull` in the mounted checkout. The widget picks
-   the layout up on its next refresh; the widget route needs no image rebuild.
+4. Commit and push. The widget picks the layout up on a refresh once GitHub's
+   edge cache expires, with no rebuild and nothing pasted into Scriptable.
 
 ## Quick check
 
