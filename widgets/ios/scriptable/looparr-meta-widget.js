@@ -3,16 +3,20 @@
 // status labels, active combos, host usage, host status, and build queue, so a
 // dashboard change reaches an installed widget without re-copying this script.
 // Widget parameter: project id, name or path; empty shows the Home overview.
-// v3 — the largest widget is a fixed height, so the card is built to fit one:
+// v5 — the largest widget is a fixed height, so the card is built to fit one:
 // three host blocks, two usage bars per row, one active combo line per host,
-// and no project card or host pill strip above/below them.
+// and no project card or host pill strip above/below them. Every configured
+// host gets a block, active ones first, so an idle or failing host still shows
+// its usage bars and status pill. The Host Status heading carries the
+// payload's last-updated time in Eastern time.
 
 const BASE_URL = 'https://looparr.tail0307d.ts.net';
 // Earliest refresh the script asks for. iOS decides the real schedule and
 // budgets roughly 40-70 refreshes a day, so a lower value is not a guarantee.
 const REFRESH_AFTER_MINUTES = 5;
-// The largest iOS widget still has a finite height. Show the most useful rows
-// instead of letting a busy host push the build section off the screen.
+// The largest iOS widget still has a finite height. The payload lists active
+// hosts first, so this keeps every configured host on the card when three or
+// fewer are doing work and a busy host never pushes the build section off it.
 const HOME_HOST_LIMIT = 3;
 const HOME_COMBO_LIMIT = 1;
 const HOME_BUILD_LIMIT = 2;
@@ -216,7 +220,7 @@ function addProgress(w, progress) {
   bar.addSpacer(null);
 }
 
-function addSectionTitle(w, title, meta) {
+function addSectionTitle(w, title, meta, note) {
   const row = w.addStack();
   row.layoutHorizontally();
   row.spacing = 6;
@@ -227,12 +231,49 @@ function addSectionTitle(w, title, meta) {
   label.textColor = Color.white();
   label.lineLimit = 1;
 
+  // The note sits next to the title (when the card's data was last updated),
+  // small and dim so it reads as an aside rather than a second heading.
+  if (note) {
+    const asOf = row.addText(String(note));
+    asOf.font = Font.mediumSystemFont(8);
+    asOf.textColor = new Color('#8E8E93');
+    asOf.lineLimit = 1;
+    asOf.minimumScaleFactor = 0.7;
+  }
+
   row.addSpacer(null);
   if (meta) {
-    const note = row.addText(String(meta));
-    note.font = Font.mediumSystemFont(9);
-    note.textColor = new Color('#98989D');
-    note.lineLimit = 1;
+    const metaText = row.addText(String(meta));
+    metaText.font = Font.mediumSystemFont(9);
+    metaText.textColor = new Color('#98989D');
+    metaText.lineLimit = 1;
+  }
+}
+
+// The payload's timestamps are server UTC. "Last Updated" is shown in Eastern
+// time, the zone the hosts and the user are in, with its current abbreviation
+// (EST or EDT) so the label stays truthful across daylight saving.
+const UPDATED_TIME_ZONE = 'America/New_York';
+
+function updatedLabel(updatedAt) {
+  const at = Date.parse(String(updatedAt || ''));
+  if (!Number.isFinite(at)) return '';
+
+  try {
+    const stamp = new DateFormatter();
+    stamp.timeZone = UPDATED_TIME_ZONE;
+    stamp.locale = 'en_US';
+    stamp.dateFormat = 'M/d/yy h:mm a';
+
+    const zone = new DateFormatter();
+    zone.timeZone = UPDATED_TIME_ZONE;
+    zone.locale = 'en_US';
+    zone.dateFormat = 'zzz';
+
+    const when = new Date(at);
+    return 'Last Updated: ' + stamp.string(when) + ' (' + zone.string(when) + ')';
+  } catch (e) {
+    return '';
   }
 }
 
@@ -279,12 +320,12 @@ function addUsageGrid(parent, bars) {
   }
 }
 
-function renderHome(w, home, offline) {
-  addSectionTitle(w, 'Host Status', (offline ? 'Offline · ' : '') + (home.statusText || 'idle'));
+function renderHome(w, home, offline, updatedAt) {
+  addSectionTitle(w, 'Host Status', (offline ? 'Offline · ' : '') + (home.statusText || 'idle'), updatedLabel(updatedAt));
 
   const hosts = (home.hosts || []).slice(0, HOME_HOST_LIMIT);
   if (!hosts.length) {
-    const empty = w.addText('No active combos. Start a project to see it here.');
+    const empty = w.addText('No hosts configured.');
     empty.font = Font.systemFont(9);
     empty.textColor = new Color('#98989D');
     empty.lineLimit = 2;
@@ -353,6 +394,15 @@ function renderHome(w, home, offline) {
       task.textColor = new Color('#EDEDED');
       task.lineLimit = 1;
       task.minimumScaleFactor = 0.7;
+    }
+
+    // A host with nothing in flight keeps its block: the usage bars and the
+    // status pill above already say whether it is idle, down or out of space.
+    if (!combos.length) {
+      const quiet = block.addText('Idle · no active work');
+      quiet.font = Font.mediumSystemFont(7);
+      quiet.textColor = new Color('#8E8E93');
+      quiet.lineLimit = 1;
     }
   }
 
@@ -485,7 +535,7 @@ async function run() {
   // The home payload wins even when a widget parameter names a project: the
   // large widget has room for the three host blocks and nothing above them.
   if (payload && payload.home) {
-    renderHome(w, payload.home, offline);
+    renderHome(w, payload.home, offline, payload.updatedAt);
   } else if (payload && payload.project) {
     await renderSelected(w, payload.project, offline);
   } else {

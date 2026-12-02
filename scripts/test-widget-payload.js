@@ -108,15 +108,17 @@ assert.equal(empty.choose, true, 'choose flag');
 const unknown = widget.buildPayload([idle], { project: 'nope', now: NOW });
 assert.equal(unknown.project, null, 'unknown parameter selects nothing');
 
-// The Home overview mirrors the dashboard: only active combos, grouped by the
-// host doing the work, with that host's usage bars and the build queue.
+// The Home overview mirrors the dashboard: every configured host gets a block,
+// grouped hosts first with their active combos, then idle or failing hosts with
+// their usage bars and status pill, plus the build queue.
 const homeHosts = [
   {
     name: 'local',
     label: 'pi-docker (local)',
     health: { ok: true, cpu: '42', mem: 'unknown', swap: '0', drive: '71', temp: '55' }
   },
-  { name: 'raspberrypi', label: 'raspberrypi', health: { ok: false, detail: 'ssh failed' } }
+  { name: 'raspberrypi', label: 'raspberrypi', health: { ok: false, detail: 'ssh failed' } },
+  { name: 'smolpp-ai', label: 'smolpp-ai', health: { ok: null } }
 ];
 const homeBuilds = {
   running: { project: 'looparr', id: 'b-1' },
@@ -147,8 +149,8 @@ const homePayload = widget.buildPayload(homeProjects, { hosts: homeHosts, builds
 assert.ok(homePayload.home, 'payload carries the Home overview');
 assert.equal(homePayload.home.active, 1, 'only active work counts');
 assert.equal(homePayload.home.statusText, '1 active', 'Home status matches the dashboard');
-assert.equal(homePayload.home.hosts.length, 1, 'awaiting-slot and idle projects are excluded');
-assert.equal(homePayload.home.hosts[0].label, 'pi-docker (local)', 'configured host label is used');
+assert.equal(homePayload.home.hosts.length, 3, 'every configured host gets a block');
+assert.equal(homePayload.home.hosts[0].label, 'pi-docker (local)', 'a working host comes first');
 assert.equal(homePayload.home.hosts[0].status, 'ok', 'host health becomes a status');
 assert.equal(homePayload.home.hosts[0].combos[0].projectName, 'looparr', 'combo names its project');
 assert.equal(homePayload.home.hosts[0].combos[0].model, 'opencode/big-pickle', 'combo shows the model in use');
@@ -163,9 +165,19 @@ assert.equal(usage[1].value, 42, 'cpu percentage is passed through');
 assert.equal(usage[2].known, false, 'unknown usage stays unknown');
 assert.equal(usage[2].text, 'mem unknown', 'unknown usage degrades cleanly');
 
+// An idle host keeps its block so its stats stay visible, and a failing host
+// still shows its own status instead of vanishing from the card.
+assert.equal(homePayload.home.hosts[1].label, 'raspberrypi', 'idle host is still listed');
+assert.equal(homePayload.home.hosts[1].status, 'down', 'idle host keeps its status');
+assert.deepEqual(homePayload.home.hosts[1].combos, [], 'idle host has no combos');
+assert.equal(homePayload.home.hosts[1].usage.length, 5, 'idle host still carries usage bars');
+assert.equal(homePayload.home.hosts[1].usage[0].known, false, 'idle host usage degrades to unknown');
+assert.equal(homePayload.home.hosts[2].status, 'unknown', 'unreported host reads unknown');
+
 assert.deepEqual(homePayload.home.hostStatus, [
   { name: 'local', label: 'pi-docker (local)', status: 'ok' },
-  { name: 'raspberrypi', label: 'raspberrypi', status: 'down' }
+  { name: 'raspberrypi', label: 'raspberrypi', status: 'down' },
+  { name: 'smolpp-ai', label: 'smolpp-ai', status: 'unknown' }
 ], 'host status covers every configured host');
 assert.equal(homePayload.home.builds.statusText, 'building looparr · 1 queued', 'build status mirrors Home');
 assert.deepEqual(homePayload.home.builds.rows, [
@@ -176,17 +188,21 @@ assert.ok(!JSON.stringify(homePayload).includes('LOOPARR_EXECUTOR_TOKEN'), 'payl
 
 const idleHome = widget.buildPayload(homeProjects.slice(2), { hosts: homeHosts, builds: {}, now: NOW });
 assert.equal(idleHome.home.active, 0, 'idle projects do not count as active');
-assert.equal(idleHome.home.hosts.length, 0, 'no active groups when nothing is running');
 assert.equal(idleHome.home.statusText, 'idle', 'idle status label');
+assert.equal(idleHome.home.hosts.length, 3, 'idle work still lists every configured host');
+assert.deepEqual(idleHome.home.hosts.map((host) => host.combos), [[], [], []], 'no combos when nothing is running');
 assert.equal(idleHome.home.builds.statusText, 'idle', 'empty build queue reads idle');
 
 // The installed Scriptable script must render every server-owned section.
 for (const text of [
-  'function renderHome(w, home, offline)',
+  'function renderHome(w, home, offline, updatedAt)',
   "addSectionTitle(w, 'Host Status'",
   "addSectionTitle(w, 'Build queue'",
-  'home.hostStatus',
+  'home.hosts',
   'host.usage',
+  'Idle · no active work',
+  'Last Updated: ',
+  "UPDATED_TIME_ZONE = 'America/New_York'",
   'combo.projectName',
   'combo.model',
   'combo.phase',

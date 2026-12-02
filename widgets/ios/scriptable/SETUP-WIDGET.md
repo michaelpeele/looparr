@@ -4,7 +4,7 @@ Two widgets live here, plus the loader that keeps one of them current.
 
 | File | What it is |
 | --- | --- |
-| `looparr-meta-widget-loader.js` | **Install this one.** Fetches the body below from `GET /widgets/looparr-meta-widget.js`, caches the last good copy on the phone, and runs it, so a layout change reaches an installed widget without pasting the script again. |
+| `looparr-meta-widget-loader.js` | **Install this one.** Fetches the body below from the repository's raw URL, caches the last good copy on the phone, and runs it, so a layout change reaches an installed widget without pasting the script again. |
 | `looparr-meta-widget.js` | The body the loader runs. Homepage-shaped client: fetches `GET /api/widget` and renders the server's Host Status, combos, host usage, host status, and build queue. Use the largest iOS widget size. This file is never installed by hand once the loader is in place. |
 | `looparr-widget.js` | Standalone v8 widget. Keeps its own status/color map and reads `/api/state`; use it if you want a script that does not depend on the payload route. |
 
@@ -86,18 +86,25 @@ Rules worth knowing:
 - **Labels and colors are server-owned.** Editing `STATUS_STYLES` in
   `src/widget-payload.js` changes the widget on the next refresh; nothing is
   re-copied to the phone.
-- **`home` mirrors the dashboard's Home page.** It contains only active combos
-  grouped by host (idle and awaiting-slot projects are excluded), that host's
-  temp/cpu/mem/swap/drive bars, all configured host statuses, and queued or
-  running builds. The route relays `/api/hosts` and `/api/builds` itself; the
-  widget does not start extra pollers.
+- **`home` mirrors the dashboard's Home page.** Every configured host gets a
+  block: its temp/cpu/mem/swap/drive bars and its status pill, with the active
+  combos under the host doing the work. Hosts with no work in flight come after
+  the busy ones with an `Idle · no active work` line, and awaiting-slot and
+  rate-limited projects contribute no combos. Queued or running builds follow.
+  The route relays `/api/hosts` and `/api/builds` itself; the widget does not
+  start extra pollers.
 - **The largest iOS widget is assumed.** The card is sized to a fixed height:
-  three host groups with two usage bars per row, one combo per host, and two
+  three host blocks with two usage bars per row and one combo per host, and two
   build rows, with no project card above them and no host pill strip below.
   Raise `HOME_HOST_LIMIT`, `HOME_COMBO_LIMIT` or `HOME_BUILD_LIMIT` in the body
   only when the card still has slack.
 - **`retryInSeconds` is computed on the server**, so device clock skew does not
   affect the countdown.
+- **Host Status carries a `Last Updated` note.** The small text beside the
+  heading is the payload's `updatedAt` rendered in Eastern time
+  (`America/New_York`) with its current abbreviation, EST or EDT. A card that
+  fell back to its cached payload shows the time that payload was fetched and
+  prefixes the status with `Offline ·`.
 - **`runner.active`** is true only while a model is actually running a step,
   which is what colors the runner dot.
 - The payload carries no secrets and no settings; it is safe to expose wherever

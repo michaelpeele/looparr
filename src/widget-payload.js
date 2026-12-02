@@ -122,9 +122,10 @@ function buildElapsed(job) {
   return seconds < 90 ? `${seconds}s` : `${Math.round(seconds / 60)}m`;
 }
 
-// The homepage's condensed view: only work actually in flight, grouped by the
-// host doing it, with that host's usage bars and the build queue beside it.
-// Idle and awaiting-slot projects never appear, matching public/app.js.
+// The homepage's condensed view: one block per configured host with its usage
+// bars and status, the combos under the host doing the work, and the build queue
+// beside it. A host with no work in flight still gets a block, but an
+// awaiting-slot project never contributes a combo.
 function buildHome(projects, options = {}) {
   const list = Array.isArray(projects) ? projects : [];
   const hosts = Array.isArray(options.hosts) ? options.hosts : [];
@@ -148,6 +149,31 @@ function buildHome(projects, options = {}) {
     });
   }
 
+  // Host Status covers every configured host, not only the ones doing work: an
+  // idle or failing machine still has usage bars and a status pill worth seeing.
+  // Active groups come first so a busy host is never pushed past the card's
+  // height budget by idle ones.
+  const activeGroups = Array.from(groups.entries()).map(([name, combos]) => {
+    const host = hostMap.get(name) || {};
+    return {
+      name,
+      label: String(host.label || name),
+      status: hostStatus(host),
+      usage: usageBars(host.health),
+      combos
+    };
+  });
+  const grouped = new Set(activeGroups.map((group) => group.name));
+  const idleGroups = hosts
+    .filter((host) => !grouped.has(String(host.name || '')))
+    .map((host) => ({
+      name: String(host.name || ''),
+      label: String(host.label || host.name || ''),
+      status: hostStatus(host),
+      usage: usageBars(host.health),
+      combos: []
+    }));
+
   const running = buildData.running;
   const queued = Number.isInteger(buildData.queued) ? buildData.queued : 0;
   const statusParts = [running ? `building ${running.project || running.id || 'job'}` : 'idle'];
@@ -159,17 +185,7 @@ function buildHome(projects, options = {}) {
   return {
     active: active.length,
     statusText: active.length ? `${active.length} active` : 'idle',
-    hosts: Array.from(groups.entries()).map(([name, combos]) => {
-      const host = hostMap.get(name) || {};
-      const status = hostStatus(host);
-      return {
-        name,
-        label: String(host.label || name),
-        status,
-        usage: usageBars(host.health),
-        combos
-      };
-    }),
+    hosts: [...activeGroups, ...idleGroups],
     hostStatus: hosts.map((host) => {
       const status = hostStatus(host);
       return {
