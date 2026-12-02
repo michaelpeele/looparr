@@ -1,17 +1,17 @@
 # Looparr Scriptable widgets
 
-Two widgets live here. Both read from a running Looparr instance; neither
-contains the card layout rules that change most often.
+Two widgets live here, plus the loader that keeps one of them current.
 
 | File | What it is |
 | --- | --- |
-| `looparr-meta-widget.js` | **Recommended.** Homepage-shaped client: fetches `GET /api/widget` and renders the server's Host Status, combos, host usage, host status, and build queue. Use the largest iOS widget size. |
+| `looparr-meta-widget-loader.js` | **Install this one.** Fetches the body below from `GET /widgets/looparr-meta-widget.js`, caches the last good copy on the phone, and runs it, so a layout change reaches an installed widget without pasting the script again. |
+| `looparr-meta-widget.js` | The body the loader runs. Homepage-shaped client: fetches `GET /api/widget` and renders the server's Host Status, combos, host usage, host status, and build queue. Use the largest iOS widget size. This file is never installed by hand once the loader is in place. |
 | `looparr-widget.js` | Standalone v8 widget. Keeps its own status/color map and reads `/api/state`; use it if you want a script that does not depend on the payload route. |
 
 ## Endpoint
 
 ```
-GET /api/widget                    # default card
+GET /api/widget                     # default card
 GET /api/widget?project=<id|name|path>
 ```
 
@@ -91,9 +91,11 @@ Rules worth knowing:
   temp/cpu/mem/swap/drive bars, all configured host statuses, and queued or
   running builds. The route relays `/api/hosts` and `/api/builds` itself; the
   widget does not start extra pollers.
-- **The largest iOS widget is assumed.** The script caps the view at three host
-  groups, four combos per host, and three build rows so the build section stays
-  visible.
+- **The largest iOS widget is assumed.** The card is sized to a fixed height:
+  three host groups with two usage bars per row, one combo per host, and two
+  build rows, with no project card above them and no host pill strip below.
+  Raise `HOME_HOST_LIMIT`, `HOME_COMBO_LIMIT` or `HOME_BUILD_LIMIT` in the body
+  only when the card still has slack.
 - **`retryInSeconds` is computed on the server**, so device clock skew does not
   affect the countdown.
 - **`runner.active`** is true only while a model is actually running a step,
@@ -103,22 +105,29 @@ Rules worth knowing:
 
 ## Install (iOS)
 
-1. Copy `looparr-meta-widget.js` into Scriptable (share sheet → Copy, or paste
-   into a new script named `looparr-meta-widget`).
-2. Set `BASE_URL` at the top. The default is the Tailscale hostname
-   (`https://looparr.tail0307d.ts.net`); use `http://<host>:<port>` on a plain
-   LAN or tunnel.
-3. Add a Scriptable widget to the home screen, choose this script, and use the
+1. Copy `looparr-meta-widget-loader.js` into Scriptable once (share sheet →
+   Copy, or paste into a new script named `looparr-meta-widget-loader`). This is
+   the only step that touches the phone.
+2. Add a Scriptable widget to the home screen and choose that script. Use the
    largest widget size. Empty parameter shows the Home overview.
-4. Optional: set **Widget Parameter** to a project id, name, or full path to add
-   a compact card for that project above the Home sections.
-5. Run the script inside Scriptable once. In-app, non-widget runs open the
-   dashboard instead of building a card.
+3. Optional: set **Widget Parameter** to a project id, name, or full path to
+   request that project with the payload; the largest card still renders the Home
+   overview, and the project card appears only if the payload carries no Home.
+4. Run the script inside Scriptable once. It fetches the body from
+   `SOURCE_URL`, caches it at `Documents/looparr-meta-widget-source.js`, and
+   builds the card.
+
+The loader reads `widgets/ios/scriptable/looparr-meta-widget.js` from this
+repository's default branch. Edit that file, commit, push: the next refresh runs
+the new layout with nothing pasted into Scriptable. GitHub's edge cache can keep
+a body for a few minutes, so allow for that before expecting a change. Only
+`BASE_URL` in the body and `SOURCE_URL` in the loader are set by hand.
 
 Server-owned card data — status text, colors, retry countdown, runner line,
-progress, and icon path — needs no edit. Scriptable scripts do not update from
-the server automatically, so re-copy `looparr-meta-widget.js` into Scriptable
-whenever this file changes.
+progress, and icon path — needs no edit; it arrives with each payload. The
+layout lives in the repository instead: the loader fetches the body on every
+refresh, falls back to its cached copy, then to the copy before that, so a bad
+edit shows the previous card rather than an empty widget.
 
 The meta-widget loads icons in this order: the versioned `iconPath` from
 `/api/widget`, a PNG endpoint derived from that path, and finally
@@ -163,6 +172,8 @@ data, so the widget can trail the dashboard by a few minutes.
 3. Run `node scripts/test-widget-payload.js`, `node scripts/test-widget-home.js`,
    and `npm test`, then
    `npm run restart:looparr` so the container serves the new payload.
+4. Commit and push. The widget picks the layout up on a refresh once GitHub's
+   edge cache expires, with no rebuild and nothing pasted into Scriptable.
 
 ## Quick check
 

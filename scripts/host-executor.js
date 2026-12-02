@@ -337,7 +337,13 @@ function parseRemoteHealth(out) {
 function statsProbeLines(root) {
   const q = shellQuote(root || projectsRoot);
   return [
-    `printf 'cpu='; set -- $(head -n1 /proc/stat); t1=0; for v in $2 $3 $4 $5 $6 $7 $8; do t1=$((t1+v)); done; i1=$5; sleep 0.2; set -- $(head -n1 /proc/stat); t2=0; for v in $2 $3 $4 $5 $6 $7 $8; do t2=$((t2+v)); done; i2=$5; if [ "$t2" -gt "$t1" ]; then echo $((100*(1-(i2-i1)/(t2-t1)))); else echo unknown; fi`,
+    // Two traps here, and both read as a pegged 100%:
+    // - sh arithmetic is integer, so 1-(idle/total) truncated to 0 on any host
+    //   that was not 100% idle. The percentage is scaled before the division.
+    // - iowait is not idle, but on the Pi hosts (sshfs, SD card) it often is
+    //   most of the sample, so it is counted with idle like top/htop do.
+    // Window is 0.5s: CONFIG_HZ=100 puts ~50 jiffies in it, a 2% step.
+    `printf 'cpu='; set -- $(head -n1 /proc/stat); t1=0; for v in $2 $3 $4 $5 $6 $7 $8; do t1=$((t1+v)); done; i1=$(( $5 + $6 )); sleep 0.5; set -- $(head -n1 /proc/stat); t2=0; for v in $2 $3 $4 $5 $6 $7 $8; do t2=$((t2+v)); done; i2=$(( $5 + $6 )); if [ "$t2" -gt "$t1" ]; then echo $((100-100*(i2-i1)/(t2-t1))); else echo unknown; fi`,
     `printf 'mem='; awk '/^MemTotal/{t=$2}/^MemAvailable/{a=$2;f=1}END{if(t>0&&f)printf "%d\\n",100*(1-a/t);else print "unknown"}' /proc/meminfo`,
     `printf 'swap='; awk '/^SwapTotal/{t=$2}/^SwapFree/{f=$2}END{if(t>0)printf "%d\\n",100*(1-f/t);else print "unknown"}' /proc/meminfo`,
     `printf 'drive='; df -P -- ${q} 2>/dev/null | awk 'NR==2{gsub(/%/,"");print $5;f=1}END{if(!f)print "unknown"}'`,
