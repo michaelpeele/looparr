@@ -5,6 +5,7 @@
 // them through the executor-token path without leaking the token to the browser.
 
 const assert = require('node:assert/strict');
+const { spawnSync } = require('child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -58,7 +59,23 @@ for (const key of ['cpu=', 'mem=', 'swap=', 'drive=', 'temp=']) {
 }
 assert.ok(EXECUTOR.includes("|| 'unknown'"), 'probeHost degrades missing stats to unknown');
 assert.ok(!EXECUTOR.includes("'--version'"), 'stats probe never invokes --version');
-assert.ok(EXECUTOR.includes('sleep 0.2'), 'cpu sampling stays within the SSH budget');
+assert.ok(EXECUTOR.includes('sleep 0.5'), 'cpu sampling stays within the SSH budget');
+// Shell arithmetic is integer, so 1-(idle/total) truncated to 0 and every host
+// that was not 100% idle read as a pegged 100%. The percentage has to be scaled
+// before the division.
+assert.ok(EXECUTOR.includes('100-100*(i2-i1)/(t2-t1)'), 'cpu percent is scaled before the integer division');
+assert.ok(!EXECUTOR.includes('(1-(i2-i1)/(t2-t1))'), 'cpu percent is not a truncated fraction');
+const halfIdle = spawnSync(
+  'sh',
+  ['-c', 'i1=0; t1=0; i2=55; t2=100; echo $((100-100*(i2-i1)/(t2-t1)))'],
+  { encoding: 'utf8' }
+);
+assert.equal(String(halfIdle.stdout || '').trim(), '45', 'a half-idle host reads 45%, not 100%');
+// iowait is not idle: a Pi sample with idle 0 and iowait 505 of 792 jiffies
+// is 37% busy, not a pegged 100%.
+assert.ok(EXECUTOR.includes('i1=$(( $5 + $6 ))'), 'cpu counts idle plus iowait like top');
+const waited = spawnSync('sh', ['-c', 'i1=0; t1=0; i2=505; t2=792; echo $((100-100*(i2-i1)/(t2-t1)))'], { encoding: 'utf8' });
+assert.equal(String(waited.stdout || '').trim(), '37', 'an io-waiting host reads 37%, not 100%');
 
 // The server relays host health (now carrying the stats) through the executor
 // token path and never sends the token to the browser.
