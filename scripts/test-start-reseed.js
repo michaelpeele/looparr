@@ -14,7 +14,14 @@ const TASK = 'Recover after implement error';
 const OLD_HANDOFF = 'Implement the task in src/engine.js and run npm test.';
 const FRESH_HANDOFF = 'Implement the recovered task and run npm test.';
 const RESEED_LOG = '↻ Reseed — missing .looparr/next_prompt.txt after error.';
+const SEED_RESEED_LOG = '↻ Reseed — missing .looparr/next_prompt.txt for seed step.';
 const HANDOFF_ERROR = 'No .looparr/next_prompt.txt for implement step';
+const SEED_TASK = 'Seed writes handoff early';
+const SEED_HANDOFF = 'Analyze the seed task and produce an implementation prompt.';
+const SEED_MARKER_PATH = path.join(TEMP_DIR, 'seed-runner-count.txt');
+const BOUNDED_MARKER_PATH = path.join(TEMP_DIR, 'bounded-runner-count.txt');
+const SEED_RESEED_DIR = path.join(PROJECTS_ROOT, 'seed-reseed-project');
+const BOUNDED_SEED_DIR = path.join(PROJECTS_ROOT, 'bounded-seed-project');
 
 function loadFresh(modulePath) {
   const resolved = require.resolve(modulePath);
@@ -43,6 +50,48 @@ if (count === 2) {
 }
 setInterval(() => {}, 1000);
 `;
+}
+
+// Seed invocations 1 and 2 exit 0 without a handoff; invocation 3 writes one.
+function seedReseedScript() {
+  return `
+const fs = require('fs');
+const path = require('path');
+const marker = ${JSON.stringify(SEED_MARKER_PATH)};
+const handoffPath = path.join(process.cwd(), '.looparr', 'next_prompt.txt');
+let count = 0;
+try { count = Number(fs.readFileSync(marker, 'utf8')) || 0; } catch {}
+count += 1;
+try {
+  fs.mkdirSync(path.dirname(marker), { recursive: true });
+  fs.writeFileSync(marker, String(count));
+} catch {}
+if (count < 3) process.exit(0);
+fs.mkdirSync(path.dirname(handoffPath), { recursive: true });
+fs.writeFileSync(handoffPath, ${JSON.stringify(SEED_HANDOFF)});
+process.exit(0);
+`;
+}
+
+// A seed runner that never writes a handoff, used to prove the reseed is bounded.
+function boundedSeedScript() {
+  return `
+const fs = require('fs');
+const path = require('path');
+const marker = ${JSON.stringify(BOUNDED_MARKER_PATH)};
+let count = 0;
+try { count = Number(fs.readFileSync(marker, 'utf8')) || 0; } catch {}
+count += 1;
+try {
+  fs.mkdirSync(path.dirname(marker), { recursive: true });
+  fs.writeFileSync(marker, String(count));
+} catch {}
+process.exit(0);
+`;
+}
+
+function hangScript() {
+  return `setInterval(() => {}, 1000);`;
 }
 
 function projectState(engine, projectId) {
@@ -82,9 +131,15 @@ async function main() {
       ensureServer: async () => null,
       buildCommand: ({ cwd, ...payload }) => {
         if (payload.phase === 'seed') seedPayload = { ...payload, prompt: payload.prompt };
+        let script = runnerScript();
+        if (cwd === SEED_RESEED_DIR) {
+          script = payload.phase === 'seed' ? seedReseedScript() : hangScript();
+        } else if (cwd === BOUNDED_SEED_DIR) {
+          script = payload.phase === 'seed' ? boundedSeedScript() : hangScript();
+        }
         return {
           command: process.execPath,
-          args: ['-e', runnerScript()],
+          args: ['-e', script],
           options: { cwd: cwd || process.cwd(), env: process.env, shell: false }
         };
       },
@@ -233,6 +288,77 @@ async function main() {
     assert.strictEqual(reconciled.active, true);
     assert.strictEqual(reconciled.paused, true);
     assert.strictEqual(fs.existsSync(externalHandoff), false, 'checked task clears stale handoff');
+    // Release the single test host held by the paused/active projects above.
+    engine.stop(externalProject.id);
+    engine.stop(project.id);
+
+    // A seed step that exits 0 without a handoff reseeds (bounded) and then succeeds.
+    const seedDir = SEED_RESEED_DIR;
+    const seedHandoffPath = path.join(seedDir, '.looparr', 'next_prompt.txt');
+    fs.mkdirSync(path.dirname(seedHandoffPath), { recursive: true });
+    fs.writeFileSync(path.join(seedDir, 'plan.md'), `# Plan\n\n- [ ] ${SEED_TASK}\n`);
+    const seedProject = engine.addProject({
+      name: 'Seed reseed project',
+      path: seedDir,
+      runner: 'opencode',
+      autoResumeOnStart: true
+    });
+    assert.strictEqual(engine.start(seedProject.id), true);
+
+    const seedRecovered = await waitFor(() => {
+      const state = projectState(engine, seedProject.id);
+      if (!state) return null;
+      const texts = state.logs.map((log) => log.text);
+      const reseeds = texts.filter((text) => text === SEED_RESEED_LOG).length;
+      if (reseeds < 1) return null;
+      if (texts.filter((text) => text === `▶ SEED — ${SEED_TASK}`).length < 2) return null;
+      if (!texts.includes(`▶ ANALYZE — ${SEED_TASK}`)) return null;
+      return state;
+    });
+    const seedReseedLogs = seedRecovered.logs.filter((log) => log.text === SEED_RESEED_LOG);
+    assert.strictEqual(seedReseedLogs.length, 2, 'two reseeds before the third seed writes a handoff');
+    assert.ok(seedReseedLogs.every((log) => log.stream === 'system'));
+    assert.strictEqual(fs.readFileSync(seedHandoffPath, 'utf8'), SEED_HANDOFF);
+    assert.strictEqual(seedRecovered.nextPhase, 'analyze');
+    // Free the host before the bounded scenario starts its own seed loop.
+    engine.stop(seedProject.id);
+
+    // Bounded: a seed that never writes parks at error after SEED_RESEED_LIMIT reseeds.
+    const boundedDir = BOUNDED_SEED_DIR;
+    fs.mkdirSync(path.join(boundedDir, '.looparr'), { recursive: true });
+    fs.writeFileSync(path.join(boundedDir, 'plan.md'), `# Plan\n\n- [ ] ${SEED_TASK}\n`);
+    const boundedProject = engine.addProject({
+      name: 'Bounded seed project',
+      path: boundedDir,
+      runner: 'opencode',
+      autoResumeOnStart: true
+    });
+    assert.strictEqual(engine.start(boundedProject.id), true);
+
+    const boundedState = await waitFor(() => {
+      const state = projectState(engine, boundedProject.id);
+      return state && state.status === 'error' ? state : null;
+    });
+    const boundedTexts = boundedState.logs.map((log) => log.text);
+    assert.strictEqual(
+      boundedTexts.filter((text) => text === SEED_RESEED_LOG).length,
+      engine.SEED_RESEED_LIMIT,
+      'reseed count is bounded by SEED_RESEED_LIMIT'
+    );
+    assert.strictEqual(
+      boundedTexts.filter((text) => text === `▶ SEED — ${SEED_TASK}`).length,
+      engine.SEED_RESEED_LIMIT + 1,
+      'seed runs once more than the reseed limit before parking'
+    );
+    // Give the loop a chance to (incorrectly) keep reseeding; it must stay parked.
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    const stillBounded = projectState(engine, boundedProject.id);
+    assert.strictEqual(stillBounded.status, 'error');
+    assert.strictEqual(
+      stillBounded.logs.filter((log) => log.text === SEED_RESEED_LOG).length,
+      engine.SEED_RESEED_LIMIT,
+      'parked project does not reseed again'
+    );
 
     console.log('test-start-reseed: ok');
   } finally {

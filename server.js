@@ -687,6 +687,36 @@ app.patch('/api/projects/:id', (req, res) => {
   if (dockerRepoUrl.value !== undefined) {
     patch.dockerRepoUrl = configStore.normalizedDockerRepoUrl(dockerRepoUrl.value);
   }
+  if (body.path !== undefined) {
+    const rawPath = String(body.path || '').trim();
+    if (!rawPath) return fail(res, 400, 'Project path is required');
+    let resolved;
+    try {
+      resolved = fs.realpathSync(path.resolve(rawPath.replace(/^~(?=\/)/, process.env.HOME || '~')));
+    } catch (error) {
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') {
+        return fail(res, 400, `Directory does not exist: ${rawPath}`);
+      }
+      return fail(res, 400, 'Invalid project path');
+    }
+    let pathStats;
+    try {
+      pathStats = fs.statSync(resolved);
+    } catch {
+      return fail(res, 400, `Directory does not exist: ${rawPath}`);
+    }
+    if (!pathStats.isDirectory()) return fail(res, 400, `Not a directory: ${rawPath}`);
+    const current = findProject(req.params.id);
+    if (!current) return fail(res, 404, 'Project not found');
+    // A running project holds its old directory in a child process, so the path
+    // is only editable while the project is stopped.
+    if (current.active) return fail(res, 409, 'Stop the project before changing its path');
+    const clash = engine.getState().projects.find(
+      (project) => project.id !== req.params.id && path.resolve(project.path) === resolved
+    );
+    if (clash) return fail(res, 409, `Path already used by ${clash.name}`);
+    patch.path = resolved;
+  }
   const sprintParsed = applySprintFields(body, patch);
   if (!sprintParsed.ok) return fail(res, 400, sprintParsed.error);
   if (!Object.keys(patch).length) return fail(res, 400, 'No project fields to update');

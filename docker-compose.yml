@@ -36,6 +36,22 @@ services:
       retries: 3
     restart: unless-stopped
 
+  helper:
+    build:
+      context: ../looparr-puck/helper
+      dockerfile: Dockerfile
+    image: looparr-helper:latest
+    container_name: looparr-helper
+    network_mode: "service:tailscale"
+    depends_on:
+      - tailscale
+    environment:
+      LOOPARR_URL: http://127.0.0.1:3000
+      LOOPARR_PLAN_FILE: ${LOOPARR_HELPER_PLAN_FILE:-/plans/plan.md}
+    volumes:
+      - ${LOOPARR_PROJECTS_ROOT:-/home/michaelpeele/ai-projects}:/plans:ro
+    restart: unless-stopped
+
   tailscale:
     image: tailscale/tailscale:latest
     container_name: ts-looparr

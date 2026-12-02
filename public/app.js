@@ -91,6 +91,14 @@
     newBrowserFolderName: $('new-browser-folder-name'),
     confirmBrowserFolder: $('confirm-browser-folder'),
     folderBrowserStatus: $('folder-browser-status'),
+    pathEditorModal: $('path-editor-modal'),
+    pathEditorTitle: $('path-editor-title'),
+    pathEditorInput: $('path-editor-input'),
+    pathEditorList: $('path-editor-list'),
+    pathEditorStatus: $('path-editor-status'),
+    pathEditorClose: $('path-editor-close'),
+    pathEditorCancel: $('path-editor-cancel'),
+    pathEditorSave: $('path-editor-save'),
     projectName: $('project-name'),
     projectRunner: $('project-runner'),
     drawerRunner: $('drawer-runner'),
@@ -369,6 +377,13 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
       root: '',
       selected: null,
       folders: []
+    },
+    pathEditor: {
+      projectId: '',
+      root: '',
+      relative: '',
+      parent: null,
+      current: ''
     }
   };
 
@@ -1227,6 +1242,13 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
       if (active) link.setAttribute('aria-current', 'page');
       else link.removeAttribute('aria-current');
     });
+    // Cards render while their view is still hidden, so a long task measured
+    // then looks unclamped and its expand toggle never appears. Re-measure
+    // once the view has been laid out.
+    requestAnimationFrame(() => {
+      if (app.view !== view) return;
+      syncAllTaskExpansion();
+    });
   }
 
   function refreshState() {
@@ -1845,6 +1867,25 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
       + '</div>';
   }
 
+  // Compact "retry in 4m" style text for a host's rate-limit placeholder.
+  function formatRemaining(ms) {
+    const total = Math.max(0, Math.round((Number(ms) || 0) / 1000));
+    if (total < 60) return `${total}s`;
+    const mins = Math.round(total / 60);
+    return mins < 60 ? `${mins}m` : `${Math.round(mins / 60)}h`;
+  }
+
+  // One work-state badge per host, distinct from the health (ok/down/unknown)
+  // coloring. Kept separate so a healthy host with an idle executor is not
+  // mistaken for down, and an errored host is distinguishable from a
+  // rate-limited one.
+  const WORK_STATE_META = {
+    working: { label: 'Working', cls: 'state-working' },
+    idle: { label: 'Idle', cls: 'state-idle' },
+    rateLimited: { label: 'Rate Limited', cls: 'state-rate-limited' },
+    error: { label: 'Error', cls: 'state-error' }
+  };
+
   function renderHomeBuilds() {
     // Home uses the same build card as Projects: tabs, hide-all, log, and cancel
     // share one view/hide state. Only the panel span differs, not the rows.
@@ -1858,69 +1899,164 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
       const coolingById = rotation.cooling || {};
       const coolingByHost = rotation.hosts || {};
       const modelCooling = (id, hostKey) => {
+        if (!id) return false;
         const byHost = coolingByHost[hostKey] || {};
         const raw = Math.max(Number(byHost[id]) || 0, Number(coolingById[id]) || 0);
         return raw > Date.now();
       };
-      // Only work actually in flight with an attached, non-cooled model.
-      // Rate-limited models stay out until their backoff window ends.
-      const active = projects.filter((project) => (project.active === true || project.status === 'running')
-        && project.awaitingSlot !== true
-        && project.status !== 'rateLimited'
-        && project.activeModel
-        && !modelCooling(project.activeModel, project.activeHost || project.effectiveHost || 'local'));
-      if (!active.length) {
-        dom.homeCombos.innerHTML = '<p class="muted">No active models. Running work appears here.</p>';
-      } else {
-        // Group the active projects by the host doing the work so each host
-        // renders one condensed block with its own usage bars and aligned rows.
-        const groups = new Map();
-        for (const project of active) {
-          const key = project.activeHost || project.effectiveHost || 'local';
-          if (!groups.has(key)) groups.set(key, []);
-          groups.get(key).push(project);
+      const coolingUntil = (id, hostKey) => {
+        const byHost = coolingByHost[hostKey] || {};
+        return Math.max(Number(byHost[id]) || 0, Number(coolingById[id]) || 0);
+      };
+
+      // Every configured host always renders, even with no active work. Before
+      // the /api/hosts payload arrives, fall back to one local row so the panel
+      // is never blank.
+      const configuredHosts = (app.hosts && app.hosts.length)
+        ? app.hosts
+        : [{ name: app.hostDefault || 'local', label: app.hostDefault || 'local', health: null }];
+      const hostMap = new Map(configuredHosts.map((host) => [host.name, host]));
+      const hostOrder = configuredHosts.map((host) => host.name);
+
+      // Map projects to host keys: activeHost for work in flight, otherwise the
+      // effective host list, otherwise local. A host referenced by a project but
+      // missing from the configured list is appended so no work is dropped.
+      const projectHostKeys = (project) => {
+        if (project.activeHost) return [project.activeHost];
+        const effective = project.effectiveHosts?.length
+          ? project.effectiveHosts
+          : (project.effectiveHost ? [project.effectiveHost] : []);
+        return effective.length ? effective : ['local'];
+      };
+      for (const project of projects) {
+        for (const key of projectHostKeys(project)) {
+          if (!hostMap.has(key)) {
+            hostMap.set(key, { name: key, label: key, health: null });
+            hostOrder.push(key);
+          }
         }
-        const hostMap = new Map((app.hosts || []).map((host) => [host.name, host]));
-        dom.homeCombos.innerHTML = [...groups.entries()].map(([hostKey, hostProjects]) => {
-          const host = hostMap.get(hostKey) || {};
-          const health = host.health || {};
-          const hostLabel = hostLabelFor(hostKey);
-          const hostStatus = health.ok === true ? 'ok' : health.ok === false ? 'down' : 'unknown';
-          const rows = hostProjects.map((project) => {
-            const model = project.activeModel;
-            const phaseInfo = statusInfo(project);
-            const taskId = `home-task-${encodeURIComponent(String(project.id || hostKey))}`;
-            const task = project.currentTask
-              ? `<span class="task-detail-wrap home-combo-task" data-project-id="${esc(project.id || '')}" data-task-field="current">`
-                + `<span class="task-detail-text task-detail-clamped" id="${taskId}">${esc(project.currentTask)}</span>`
-                + `<button class="task-expand-toggle" type="button" aria-controls="${taskId}" aria-expanded="false" aria-label="Expand current task" title="Expand current task" hidden>▼</button>`
-                + '</span>'
-              : '<span class="home-combo-task muted">no current task</span>';
-            return `<div class="home-combo">`
-              + `<span class="home-combo-model" title="${esc(model)}">${esc(model)}</span>`
-              + `<span class="badge ${phaseInfo.cls} home-combo-phase" title="${esc(phaseInfo.label)}">${esc(phaseInfo.label)}</span>`
-              + task
-              + '</div>';
-          }).join('');
-          return `<div class="home-host-group">`
-            + `<div class="home-host-head">`
-            + `<span class="home-host-name host-${hostStatus}" title="${esc(hostLabel)} · ${esc(hostStatus)}">${esc(hostLabel)} · ${esc(hostStatus)}</span>`
-            + `<div class="home-host-bars">`
-            + usageBar('temp', health.temp)
-            + usageBar('cpu', health.cpu)
-            + usageBar('mem', health.mem)
-            + usageBar('swap', health.swap)
-            + usageBar('drive', health.drive)
-            + '</div>'
-            + '</div>'
-            + `<div class="home-host-rows">${rows}</div>`
+      }
+
+      // Projects mapped to each host drive the error/rate-limit work state.
+      const mappedByHost = new Map(hostOrder.map((key) => [key, []]));
+      for (const project of projects) {
+        for (const key of projectHostKeys(project)) {
+          if (!mappedByHost.has(key)) mappedByHost.set(key, []);
+          mappedByHost.get(key).push(project);
+        }
+      }
+
+      // Active rows: only work actually in flight with an attached, non-cooled
+      // model. Rate-limited, awaiting-slot, and idle projects stay hidden as
+      // rows; the host itself is still shown.
+      const activeByHost = new Map(hostOrder.map((key) => [key, []]));
+      for (const project of projects) {
+        const isActive = (project.active === true || project.status === 'running')
+          && project.awaitingSlot !== true
+          && project.status !== 'rateLimited'
+          && project.activeModel;
+        if (!isActive) continue;
+        const key = project.activeHost || project.effectiveHost || 'local';
+        if (modelCooling(project.activeModel, key)) continue;
+        if (!activeByHost.has(key)) activeByHost.set(key, []);
+        activeByHost.get(key).push(project);
+      }
+
+      let activeCount = 0;
+      const groups = hostOrder.map((hostKey) => {
+        const host = hostMap.get(hostKey) || {};
+        const health = host.health || {};
+        const hostLabel = hostLabelFor(hostKey);
+        // Health is independent of work state: ok / down / unknown. A healthy
+        // host whose executor relay is unavailable stays unknown, never down.
+        const healthState = health.ok === true ? 'ok' : health.ok === false ? 'down' : 'unknown';
+        const healthDetail = health.detail ? String(health.detail) : '';
+        const nameTitle = healthDetail
+          ? `${hostLabel} · ${healthState} · ${healthDetail}`
+          : `${hostLabel} · ${healthState}`;
+
+        const rows = activeByHost.get(hostKey) || [];
+        activeCount += rows.length;
+        const mapped = mappedByHost.get(hostKey) || [];
+
+        // Work state precedence: working > error > rateLimited > idle. One badge
+        // per host, no duplicate counting, and cooldown checks scoped to this
+        // host so a model cooling elsewhere never leaks in.
+        let workState = 'idle';
+        let placeholderLabel = 'Idle';
+        let placeholderDetail = 'no active work';
+        if (rows.length) {
+          workState = 'working';
+        } else {
+          const errored = mapped.find((project) => project.status === 'error' || project.error);
+          const rateLimited = mapped.some((project) => project.status === 'rateLimited'
+            || (project.activeModel && modelCooling(project.activeModel, hostKey)));
+          if (errored) {
+            workState = 'error';
+            const rawError = String(errored.error || 'step failed');
+            placeholderLabel = 'Error';
+            placeholderDetail = rawError.length > 180 ? `${rawError.slice(0, 180)}…` : rawError;
+          } else if (rateLimited) {
+            workState = 'rateLimited';
+            placeholderLabel = 'Rate Limited';
+            let until = 0;
+            for (const project of mapped) {
+              if (project.activeModel) until = Math.max(until, coolingUntil(project.activeModel, hostKey));
+            }
+            const remaining = until - Date.now();
+            placeholderDetail = remaining > 0 ? `retry in ${formatRemaining(remaining)}` : 'backoff active';
+          }
+        }
+        const workMeta = WORK_STATE_META[workState] || WORK_STATE_META.idle;
+
+        const rowsHtml = rows.map((project) => {
+          const model = project.activeModel;
+          const phaseInfo = statusInfo(project);
+          const taskId = `home-task-${encodeURIComponent(String(project.id || hostKey))}`;
+          const task = project.currentTask
+            ? `<span class="task-detail-wrap home-combo-task" data-project-id="${esc(project.id || '')}" data-task-field="current">`
+              + `<span class="task-detail-text task-detail-clamped" id="${taskId}">${esc(project.currentTask)}</span>`
+              + `<button class="task-expand-toggle" type="button" aria-controls="${taskId}" aria-expanded="false" aria-label="Expand current task" title="Expand current task" hidden>▼</button>`
+              + '</span>'
+            : '<span class="home-combo-task muted">no current task</span>';
+          return `<div class="home-combo">`
+            + `<span class="home-combo-model" title="${esc(model)}">${esc(model)}</span>`
+            + `<span class="badge ${phaseInfo.cls} home-combo-phase" title="${esc(phaseInfo.label)}">${esc(phaseInfo.label)}</span>`
+            + task
             + '</div>';
         }).join('');
-        for (const button of dom.homeCombos.querySelectorAll('.task-expand-toggle')) bindTaskToggle(button);
-        syncAllTaskExpansion();
-      }
+
+        // No active rows: one aligned placeholder row. It carries no task toggle
+        // and no data-project-id so idle/awaiting-slot work stays hidden.
+        const placeholder = `<div class="home-combo home-combo-empty">`
+          + '<span class="home-combo-model muted">—</span>'
+          + `<span class="badge ${STATUS[workState]?.[1] || 'idle'} home-combo-phase">${esc(placeholderLabel)}</span>`
+          + `<span class="home-combo-task muted">${esc(placeholderDetail)}</span>`
+          + '</div>';
+
+        return `<div class="home-host-group">`
+          + `<div class="home-host-head">`
+          + `<div class="home-host-title">`
+          + `<span class="home-host-name host-${healthState}" title="${esc(nameTitle)}">${esc(hostLabel)} · ${esc(healthState)}</span>`
+          + `<span class="home-host-state ${workMeta.cls}">${esc(workMeta.label)}</span>`
+          + '</div>'
+          + `<div class="home-host-bars">`
+          + usageBar('temp', health.temp)
+          + usageBar('cpu', health.cpu)
+          + usageBar('mem', health.mem)
+          + usageBar('swap', health.swap)
+          + usageBar('drive', health.drive)
+          + '</div>'
+          + '</div>'
+          + `<div class="home-host-rows">${rowsHtml || placeholder}</div>`
+          + '</div>';
+      }).join('');
+
+      dom.homeCombos.innerHTML = groups || '<p class="muted">No hosts configured.</p>';
+      for (const button of dom.homeCombos.querySelectorAll('.task-expand-toggle')) bindTaskToggle(button);
+      syncAllTaskExpansion();
       if (dom.homeCombosStatus) {
-        dom.homeCombosStatus.textContent = active.length ? `${active.length} active` : 'idle';
+        dom.homeCombosStatus.textContent = `${hostOrder.length} hosts · ${activeCount} active`;
       }
     }
     renderHomeBuilds();
@@ -2197,7 +2333,7 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
         <div class="project-visual"></div>
         <div class="card-title">
           <strong></strong>
-          <span class="mono"></span>
+          <span class="card-path-row"><span class="mono card-path-text"></span><button class="icon-button card-path-edit" type="button" aria-label="Edit project path" title="Edit project path"><svg class="pencil-icon" aria-hidden="true" focusable="false"><use href="#icon-pencil"></use></svg></button></span>
         </div>
         <span class="badge idle"></span>
       </div>
@@ -2242,6 +2378,10 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
       link.addEventListener('click', (event) => {
         event.stopPropagation();
       });
+    });
+    card.querySelector('.card-path-edit').addEventListener('click', (event) => {
+      event.stopPropagation();
+      openPathEditor(project.id);
     });
     card.querySelector('.release-button').addEventListener('click', (event) => {
       event.stopPropagation();
@@ -2432,7 +2572,7 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
     card.setAttribute('aria-label', `Open ${project.name} details`);
 
     card.querySelector('.card-title strong').textContent = project.name;
-    const cardPath = card.querySelector('.card-title span');
+    const cardPath = card.querySelector('.card-path-text');
     const showAccessRoute = app.state?.settings?.showCardAccessRoute === true;
     cardPath.textContent = showAccessRoute ? project.path : '';
     cardPath.hidden = !showAccessRoute;
@@ -4852,6 +4992,217 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
     selectExistingFolderOption(selected.path);
   }
 
+  /* ---------- project path editor ---------- */
+
+  // Typing in the path field searches the host's folders 1.5 seconds after the
+  // last keystroke; clicking a row goes into that directory.
+  const PATH_SEARCH_DELAY_MS = 1500;
+  let pathSearchTimer = null;
+  let pathSearchToken = 0;
+
+  function pathToRootRelative(root, value) {
+    const cleanRoot = String(root || '').replace(/\/+$/, '');
+    const target = String(value ?? '').trim().replace(/\/+$/, '');
+    if (!cleanRoot) return '';
+    if (target === cleanRoot) return '';
+    if (!target.startsWith(`${cleanRoot}/`)) return null;
+    return target.slice(cleanRoot.length + 1);
+  }
+
+  function rootRelativeToPath(root, relative) {
+    const cleanRoot = String(root || '').replace(/\/+$/, '');
+    const cleanRelative = String(relative ?? '').replace(/^\/+|\/+$/g, '');
+    return cleanRelative ? `${cleanRoot}/${cleanRelative}` : cleanRoot;
+  }
+
+  function pathEditorBaseName(value) {
+    const clean = String(value ?? '').replace(/\/+$/, '');
+    const slash = clean.lastIndexOf('/');
+    return slash < 0 ? clean : clean.slice(slash + 1);
+  }
+
+  function pathEditorParentRelative(relative) {
+    const clean = String(relative ?? '').replace(/\/+$/, '');
+    const slash = clean.lastIndexOf('/');
+    return slash < 0 ? '' : clean.slice(0, slash);
+  }
+
+  function setPathEditorStatus(message, isError = false) {
+    if (!dom.pathEditorStatus) return;
+    dom.pathEditorStatus.textContent = message;
+    dom.pathEditorStatus.classList.toggle('error', Boolean(isError));
+  }
+
+  function pathEditorRow(label, absolute, title, kind) {
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = `path-editor-row ${kind === 'up' ? 'path-editor-up' : 'path-editor-folder'}`;
+    row.dataset.path = absolute;
+    row.title = title || label;
+    row.setAttribute('role', 'listitem');
+
+    const name = document.createElement('span');
+    name.className = 'path-row-name mono';
+    name.textContent = label;
+
+    const chevron = document.createElement('span');
+    chevron.className = 'path-row-chevron';
+    chevron.textContent = kind === 'up' ? '↑' : '›';
+    chevron.setAttribute('aria-hidden', 'true');
+
+    row.append(name, chevron);
+    return row;
+  }
+
+  function renderPathEditorRows(folders, filter, root, parentRelative) {
+    if (!dom.pathEditorList) return;
+    const list = dom.pathEditorList;
+    list.innerHTML = '';
+    const needle = String(filter || '').toLowerCase();
+    if (!needle && parentRelative !== null && parentRelative !== undefined) {
+      list.appendChild(pathEditorRow('..', rootRelativeToPath(root, parentRelative), 'Up one level', 'up'));
+    }
+    const matching = (folders || []).filter((folder) => {
+      if (!needle) return true;
+      return String(folder.name || '').toLowerCase().startsWith(needle);
+    });
+    matching.forEach((folder) => {
+      list.appendChild(pathEditorRow(folder.name, folder.path, folder.path, 'folder'));
+    });
+    if (!matching.length) {
+      const empty = document.createElement('div');
+      empty.className = 'folder-browser-empty muted small-text';
+      empty.textContent = needle ? 'No folders match that name.' : 'No subfolders here.';
+      list.appendChild(empty);
+    }
+  }
+
+  function requestFolderListing(relative) {
+    const query = relative ? `?dir=${encodeURIComponent(relative)}` : '';
+    return api(`/api/folders${query}`, { cache: 'no-store' });
+  }
+
+  async function loadPathEditor(value, options = {}) {
+    const editor = app.pathEditor;
+    if (!editor || !dom.pathEditorModal) return;
+    clearTimeout(pathSearchTimer);
+    pathSearchTimer = null;
+    const token = ++pathSearchToken;
+    const target = String(value ?? '').trim().replace(/\/+$/, '');
+    setPathEditorStatus('loading…');
+    try {
+      if (!editor.root) {
+        const rootData = await requestFolderListing('');
+        editor.root = rootData.root || '';
+      }
+      if (token !== pathSearchToken) return;
+      const relative = pathToRootRelative(editor.root, target);
+      if (relative === null) throw new Error('Path is outside the Looparr projects root.');
+      let data;
+      let filter = '';
+      try {
+        data = await requestFolderListing(relative);
+      } catch (error) {
+        // A half-typed folder name: list its parent and keep the matches.
+        filter = pathEditorBaseName(relative);
+        data = await requestFolderListing(pathEditorParentRelative(relative));
+      }
+      if (token !== pathSearchToken) return;
+      const root = data.root || editor.root;
+      editor.root = root;
+      editor.relative = data.relative || '';
+      editor.parent = data.parent === undefined ? null : data.parent;
+      editor.current = data.current || rootRelativeToPath(root, editor.relative);
+      if (options.keepInput !== true) dom.pathEditorInput.value = editor.current;
+      renderPathEditorRows(data.folders || [], filter, root, editor.parent);
+      setPathEditorStatus('');
+    } catch (error) {
+      if (token !== pathSearchToken) return;
+      renderPathEditorRows([], '', editor.root, null);
+      setPathEditorStatus(error.message, true);
+    }
+  }
+
+  function queuePathEditorSearch() {
+    clearTimeout(pathSearchTimer);
+    pathSearchTimer = setTimeout(() => {
+      pathSearchTimer = null;
+      void loadPathEditor(dom.pathEditorInput.value, { keepInput: true });
+    }, PATH_SEARCH_DELAY_MS);
+  }
+
+  function openPathEditor(projectId) {
+    if (!dom.pathEditorModal) return;
+    const project = (app.state?.projects || []).find((candidate) => candidate.id === projectId);
+    if (!project) return;
+    app.pathEditor = {
+      projectId: project.id,
+      root: app.browser.root || '',
+      relative: '',
+      parent: null,
+      current: project.path || ''
+    };
+    if (dom.pathEditorTitle) dom.pathEditorTitle.textContent = `Path · ${project.name || project.id}`;
+    dom.pathEditorInput.value = project.path || '';
+    renderPathEditorRows([], '', app.pathEditor.root, null);
+    setPathEditorStatus('');
+    if (typeof dom.pathEditorModal.showModal === 'function') {
+      try {
+        dom.pathEditorModal.showModal();
+      } catch {
+        dom.pathEditorModal.setAttribute('open', '');
+      }
+    } else {
+      dom.pathEditorModal.setAttribute('open', '');
+    }
+    dom.pathEditorInput.focus();
+    dom.pathEditorInput.select();
+    void loadPathEditor(project.path || '');
+  }
+
+  function closePathEditor() {
+    clearTimeout(pathSearchTimer);
+    pathSearchTimer = null;
+    pathSearchToken += 1;
+    app.pathEditor = {
+      projectId: '',
+      root: '',
+      relative: '',
+      parent: null,
+      current: ''
+    };
+    if (!dom.pathEditorModal) return;
+    if (typeof dom.pathEditorModal.close === 'function') dom.pathEditorModal.close();
+    else dom.pathEditorModal.removeAttribute('open');
+  }
+
+  async function savePathEditor() {
+    const editor = app.pathEditor;
+    if (!editor || !editor.projectId) return;
+    const value = String(dom.pathEditorInput.value || '').trim().replace(/\/+$/, '');
+    if (!value) {
+      setPathEditorStatus('Enter a project path.', true);
+      return;
+    }
+    setBusy([dom.pathEditorSave, dom.pathEditorCancel, dom.pathEditorInput], true);
+    setPathEditorStatus('saving…');
+    try {
+      const data = await api(`/api/projects/${encodeURIComponent(editor.projectId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ path: value })
+      });
+      const projectId = editor.projectId;
+      const savedPath = (data.project && data.project.path) || value;
+      closePathEditor();
+      const card = [...dom.projectGrid.children].find((candidate) => candidate.dataset.id === projectId);
+      if (card) flashCard(card, `Path saved: ${savedPath}`);
+    } catch (error) {
+      setPathEditorStatus(error.message, true);
+    } finally {
+      setBusy([dom.pathEditorSave, dom.pathEditorCancel, dom.pathEditorInput], false);
+    }
+  }
+
   /* ---------- boot ---------- */
 
   dom.settingsForm.addEventListener('submit', saveSettings);
@@ -4874,6 +5225,22 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
     if (dom.projectFolders.value) dom.projectPath.value = dom.projectFolders.value;
   });
   dom.browseFolders.addEventListener('click', openFolderBrowser);
+  dom.pathEditorClose?.addEventListener('click', closePathEditor);
+  dom.pathEditorCancel?.addEventListener('click', closePathEditor);
+  dom.pathEditorSave?.addEventListener('click', () => { void savePathEditor(); });
+  dom.pathEditorInput?.addEventListener('input', queuePathEditorSearch);
+  dom.pathEditorInput?.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter') return;
+    event.preventDefault();
+    void loadPathEditor(dom.pathEditorInput.value, { keepInput: true });
+  });
+  dom.pathEditorList?.addEventListener('click', (event) => {
+    const row = event.target.closest('.path-editor-row');
+    if (!row) return;
+    const next = row.dataset.path || '';
+    dom.pathEditorInput.value = next;
+    void loadPathEditor(next);
+  });
   dom.folderBrowserClose.addEventListener('click', closeFolderBrowser);
   dom.planFileSave?.addEventListener('click', () => { void savePlanFile(); });
   dom.planFileCancel?.addEventListener('click', closePlanFileModal);
