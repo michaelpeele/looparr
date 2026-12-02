@@ -185,7 +185,7 @@ for (const text of [
   'function renderHome(w, home, offline)',
   "addSectionTitle(w, 'Host Status'",
   "addSectionTitle(w, 'Build queue'",
-  'home.hostStatus',
+  'home.hosts',
   'host.usage',
   'combo.projectName',
   'combo.model',

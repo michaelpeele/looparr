@@ -952,8 +952,21 @@ function updateSettings(patch) {
 function updateProject(id, patch) {
   const index = config.projects.findIndex((project) => project.id === id);
   if (index < 0) return null;
-  const project = configStore.normalizeProject({ ...config.projects[index], ...patch });
+  const previous = config.projects[index];
+  const project = configStore.normalizeProject({ ...previous, ...patch });
   config.projects[index] = project;
+  if (previous.path !== project.path) {
+    // The path is the directory the engine watches and runs in, so the old
+    // watcher has to go before the new directory is watched; stop() also clears
+    // the stale error the old path left on the card.
+    stop(id);
+    const watcher = watchers.get(id);
+    if (watcher) {
+      watcher.close();
+      watchers.delete(id);
+    }
+    watchProject(project);
+  }
   save();
   emitState();
   return project;

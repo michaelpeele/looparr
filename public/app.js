@@ -91,6 +91,14 @@
     newBrowserFolderName: $('new-browser-folder-name'),
     confirmBrowserFolder: $('confirm-browser-folder'),
     folderBrowserStatus: $('folder-browser-status'),
+    pathEditorModal: $('path-editor-modal'),
+    pathEditorTitle: $('path-editor-title'),
+    pathEditorInput: $('path-editor-input'),
+    pathEditorList: $('path-editor-list'),
+    pathEditorStatus: $('path-editor-status'),
+    pathEditorClose: $('path-editor-close'),
+    pathEditorCancel: $('path-editor-cancel'),
+    pathEditorSave: $('path-editor-save'),
     projectName: $('project-name'),
     projectRunner: $('project-runner'),
     drawerRunner: $('drawer-runner'),
@@ -369,6 +377,13 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
       root: '',
       selected: null,
       folders: []
+    },
+    pathEditor: {
+      projectId: '',
+      root: '',
+      relative: '',
+      parent: null,
+      current: ''
     }
   };
 
@@ -1226,6 +1241,13 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
       link.classList.toggle('active', active);
       if (active) link.setAttribute('aria-current', 'page');
       else link.removeAttribute('aria-current');
+    });
+    // Cards render while their view is still hidden, so a long task measured
+    // then looks unclamped and its expand toggle never appears. Re-measure
+    // once the view has been laid out.
+    requestAnimationFrame(() => {
+      if (app.view !== view) return;
+      syncAllTaskExpansion();
     });
   }
 
@@ -2311,7 +2333,7 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
         <div class="project-visual"></div>
         <div class="card-title">
           <strong></strong>
-          <span class="mono"></span>
+          <span class="card-path-row"><span class="mono card-path-text"></span><button class="icon-button card-path-edit" type="button" aria-label="Edit project path" title="Edit project path"><svg class="pencil-icon" aria-hidden="true" focusable="false"><use href="#icon-pencil"></use></svg></button></span>
         </div>
         <span class="badge idle"></span>
       </div>
@@ -2356,6 +2378,10 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
       link.addEventListener('click', (event) => {
         event.stopPropagation();
       });
+    });
+    card.querySelector('.card-path-edit').addEventListener('click', (event) => {
+      event.stopPropagation();
+      openPathEditor(project.id);
     });
     card.querySelector('.release-button').addEventListener('click', (event) => {
       event.stopPropagation();
@@ -2546,7 +2572,7 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
     card.setAttribute('aria-label', `Open ${project.name} details`);
 
     card.querySelector('.card-title strong').textContent = project.name;
-    const cardPath = card.querySelector('.card-title span');
+    const cardPath = card.querySelector('.card-path-text');
     const showAccessRoute = app.state?.settings?.showCardAccessRoute === true;
     cardPath.textContent = showAccessRoute ? project.path : '';
     cardPath.hidden = !showAccessRoute;
@@ -4966,6 +4992,217 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
     selectExistingFolderOption(selected.path);
   }
 
+  /* ---------- project path editor ---------- */
+
+  // Typing in the path field searches the host's folders 1.5 seconds after the
+  // last keystroke; clicking a row goes into that directory.
+  const PATH_SEARCH_DELAY_MS = 1500;
+  let pathSearchTimer = null;
+  let pathSearchToken = 0;
+
+  function pathToRootRelative(root, value) {
+    const cleanRoot = String(root || '').replace(/\/+$/, '');
+    const target = String(value ?? '').trim().replace(/\/+$/, '');
+    if (!cleanRoot) return '';
+    if (target === cleanRoot) return '';
+    if (!target.startsWith(`${cleanRoot}/`)) return null;
+    return target.slice(cleanRoot.length + 1);
+  }
+
+  function rootRelativeToPath(root, relative) {
+    const cleanRoot = String(root || '').replace(/\/+$/, '');
+    const cleanRelative = String(relative ?? '').replace(/^\/+|\/+$/g, '');
+    return cleanRelative ? `${cleanRoot}/${cleanRelative}` : cleanRoot;
+  }
+
+  function pathEditorBaseName(value) {
+    const clean = String(value ?? '').replace(/\/+$/, '');
+    const slash = clean.lastIndexOf('/');
+    return slash < 0 ? clean : clean.slice(slash + 1);
+  }
+
+  function pathEditorParentRelative(relative) {
+    const clean = String(relative ?? '').replace(/\/+$/, '');
+    const slash = clean.lastIndexOf('/');
+    return slash < 0 ? '' : clean.slice(0, slash);
+  }
+
+  function setPathEditorStatus(message, isError = false) {
+    if (!dom.pathEditorStatus) return;
+    dom.pathEditorStatus.textContent = message;
+    dom.pathEditorStatus.classList.toggle('error', Boolean(isError));
+  }
+
+  function pathEditorRow(label, absolute, title, kind) {
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = `path-editor-row ${kind === 'up' ? 'path-editor-up' : 'path-editor-folder'}`;
+    row.dataset.path = absolute;
+    row.title = title || label;
+    row.setAttribute('role', 'listitem');
+
+    const name = document.createElement('span');
+    name.className = 'path-row-name mono';
+    name.textContent = label;
+
+    const chevron = document.createElement('span');
+    chevron.className = 'path-row-chevron';
+    chevron.textContent = kind === 'up' ? '↑' : '›';
+    chevron.setAttribute('aria-hidden', 'true');
+
+    row.append(name, chevron);
+    return row;
+  }
+
+  function renderPathEditorRows(folders, filter, root, parentRelative) {
+    if (!dom.pathEditorList) return;
+    const list = dom.pathEditorList;
+    list.innerHTML = '';
+    const needle = String(filter || '').toLowerCase();
+    if (!needle && parentRelative !== null && parentRelative !== undefined) {
+      list.appendChild(pathEditorRow('..', rootRelativeToPath(root, parentRelative), 'Up one level', 'up'));
+    }
+    const matching = (folders || []).filter((folder) => {
+      if (!needle) return true;
+      return String(folder.name || '').toLowerCase().startsWith(needle);
+    });
+    matching.forEach((folder) => {
+      list.appendChild(pathEditorRow(folder.name, folder.path, folder.path, 'folder'));
+    });
+    if (!matching.length) {
+      const empty = document.createElement('div');
+      empty.className = 'folder-browser-empty muted small-text';
+      empty.textContent = needle ? 'No folders match that name.' : 'No subfolders here.';
+      list.appendChild(empty);
+    }
+  }
+
+  function requestFolderListing(relative) {
+    const query = relative ? `?dir=${encodeURIComponent(relative)}` : '';
+    return api(`/api/folders${query}`, { cache: 'no-store' });
+  }
+
+  async function loadPathEditor(value, options = {}) {
+    const editor = app.pathEditor;
+    if (!editor || !dom.pathEditorModal) return;
+    clearTimeout(pathSearchTimer);
+    pathSearchTimer = null;
+    const token = ++pathSearchToken;
+    const target = String(value ?? '').trim().replace(/\/+$/, '');
+    setPathEditorStatus('loading…');
+    try {
+      if (!editor.root) {
+        const rootData = await requestFolderListing('');
+        editor.root = rootData.root || '';
+      }
+      if (token !== pathSearchToken) return;
+      const relative = pathToRootRelative(editor.root, target);
+      if (relative === null) throw new Error('Path is outside the Looparr projects root.');
+      let data;
+      let filter = '';
+      try {
+        data = await requestFolderListing(relative);
+      } catch (error) {
+        // A half-typed folder name: list its parent and keep the matches.
+        filter = pathEditorBaseName(relative);
+        data = await requestFolderListing(pathEditorParentRelative(relative));
+      }
+      if (token !== pathSearchToken) return;
+      const root = data.root || editor.root;
+      editor.root = root;
+      editor.relative = data.relative || '';
+      editor.parent = data.parent === undefined ? null : data.parent;
+      editor.current = data.current || rootRelativeToPath(root, editor.relative);
+      if (options.keepInput !== true) dom.pathEditorInput.value = editor.current;
+      renderPathEditorRows(data.folders || [], filter, root, editor.parent);
+      setPathEditorStatus('');
+    } catch (error) {
+      if (token !== pathSearchToken) return;
+      renderPathEditorRows([], '', editor.root, null);
+      setPathEditorStatus(error.message, true);
+    }
+  }
+
+  function queuePathEditorSearch() {
+    clearTimeout(pathSearchTimer);
+    pathSearchTimer = setTimeout(() => {
+      pathSearchTimer = null;
+      void loadPathEditor(dom.pathEditorInput.value, { keepInput: true });
+    }, PATH_SEARCH_DELAY_MS);
+  }
+
+  function openPathEditor(projectId) {
+    if (!dom.pathEditorModal) return;
+    const project = (app.state?.projects || []).find((candidate) => candidate.id === projectId);
+    if (!project) return;
+    app.pathEditor = {
+      projectId: project.id,
+      root: app.browser.root || '',
+      relative: '',
+      parent: null,
+      current: project.path || ''
+    };
+    if (dom.pathEditorTitle) dom.pathEditorTitle.textContent = `Path · ${project.name || project.id}`;
+    dom.pathEditorInput.value = project.path || '';
+    renderPathEditorRows([], '', app.pathEditor.root, null);
+    setPathEditorStatus('');
+    if (typeof dom.pathEditorModal.showModal === 'function') {
+      try {
+        dom.pathEditorModal.showModal();
+      } catch {
+        dom.pathEditorModal.setAttribute('open', '');
+      }
+    } else {
+      dom.pathEditorModal.setAttribute('open', '');
+    }
+    dom.pathEditorInput.focus();
+    dom.pathEditorInput.select();
+    void loadPathEditor(project.path || '');
+  }
+
+  function closePathEditor() {
+    clearTimeout(pathSearchTimer);
+    pathSearchTimer = null;
+    pathSearchToken += 1;
+    app.pathEditor = {
+      projectId: '',
+      root: '',
+      relative: '',
+      parent: null,
+      current: ''
+    };
+    if (!dom.pathEditorModal) return;
+    if (typeof dom.pathEditorModal.close === 'function') dom.pathEditorModal.close();
+    else dom.pathEditorModal.removeAttribute('open');
+  }
+
+  async function savePathEditor() {
+    const editor = app.pathEditor;
+    if (!editor || !editor.projectId) return;
+    const value = String(dom.pathEditorInput.value || '').trim().replace(/\/+$/, '');
+    if (!value) {
+      setPathEditorStatus('Enter a project path.', true);
+      return;
+    }
+    setBusy([dom.pathEditorSave, dom.pathEditorCancel, dom.pathEditorInput], true);
+    setPathEditorStatus('saving…');
+    try {
+      const data = await api(`/api/projects/${encodeURIComponent(editor.projectId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ path: value })
+      });
+      const projectId = editor.projectId;
+      const savedPath = (data.project && data.project.path) || value;
+      closePathEditor();
+      const card = [...dom.projectGrid.children].find((candidate) => candidate.dataset.id === projectId);
+      if (card) flashCard(card, `Path saved: ${savedPath}`);
+    } catch (error) {
+      setPathEditorStatus(error.message, true);
+    } finally {
+      setBusy([dom.pathEditorSave, dom.pathEditorCancel, dom.pathEditorInput], false);
+    }
+  }
+
   /* ---------- boot ---------- */
 
   dom.settingsForm.addEventListener('submit', saveSettings);
@@ -4988,6 +5225,22 @@ const PLAN_FILE_PREFIXES = 'PLAN|plan|PROMPT|prompt|ANALYSIS|analysis|RESEARCH|r
     if (dom.projectFolders.value) dom.projectPath.value = dom.projectFolders.value;
   });
   dom.browseFolders.addEventListener('click', openFolderBrowser);
+  dom.pathEditorClose?.addEventListener('click', closePathEditor);
+  dom.pathEditorCancel?.addEventListener('click', closePathEditor);
+  dom.pathEditorSave?.addEventListener('click', () => { void savePathEditor(); });
+  dom.pathEditorInput?.addEventListener('input', queuePathEditorSearch);
+  dom.pathEditorInput?.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter') return;
+    event.preventDefault();
+    void loadPathEditor(dom.pathEditorInput.value, { keepInput: true });
+  });
+  dom.pathEditorList?.addEventListener('click', (event) => {
+    const row = event.target.closest('.path-editor-row');
+    if (!row) return;
+    const next = row.dataset.path || '';
+    dom.pathEditorInput.value = next;
+    void loadPathEditor(next);
+  });
   dom.folderBrowserClose.addEventListener('click', closeFolderBrowser);
   dom.planFileSave?.addEventListener('click', () => { void savePlanFile(); });
   dom.planFileCancel?.addEventListener('click', closePlanFileModal);

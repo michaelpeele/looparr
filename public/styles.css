@@ -1684,3 +1684,36 @@ body.plan-dragging .checklist { cursor: grabbing; }
   font-size: 12px;
   white-space: pre-wrap;
 }
+
+.card-title .card-path-row { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.card-path-row .card-path-text { min-width: 0; flex: 1 1 auto; }
+.card-path-edit { width: 20px; height: 20px; flex: 0 0 20px; padding: 0; border-radius: 6px; }
+.pencil-icon { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.pencil-icon use { pointer-events: none; }
+.path-editor-modal .folder-browser-body { gap: 10px; }
+.path-editor-list { max-height: 38vh; }
+.path-editor-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.path-editor-row:hover, .path-editor-row:focus-visible { border-color: var(--border); background: rgba(96, 165, 250, 0.08); }
+.path-editor-row:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.path-row-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.path-row-chevron { color: var(--muted); }
+.path-editor-up .path-row-name { color: var(--muted); }
+@media (max-width: 640px) {
+  .card-path-edit { width: 26px; height: 26px; flex-basis: 26px; }
+  .pencil-icon { width: 14px; height: 14px; }
+  .path-editor-row { padding: 10px; }
+}
