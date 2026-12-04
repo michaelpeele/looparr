@@ -193,6 +193,24 @@ assert.equal(idleHome.home.hosts.length, 3, 'idle work still lists every configu
 assert.deepEqual(idleHome.home.hosts.map((host) => host.combos), [[], [], []], 'no combos when nothing is running');
 assert.equal(idleHome.home.builds.statusText, 'idle', 'empty build queue reads idle');
 
+// An active project with no step running keeps a stale nextPhase of 'seed'.
+// The widget must show the real status (Idle), matching the dashboard, and not
+// claim that seeding is in progress while nothing owns the host.
+const staleSeed = project({
+  id: 'splitarr', name: 'splitarr', status: 'idle', active: true,
+  activeHost: 'raspberrypi', nextPhase: 'seed', currentTask: '',
+  nextTask: '(validation: Backend) [Backend] Validation'
+});
+const staleSeedHome = widget.buildPayload([staleSeed], {
+  hosts: [{ name: 'raspberrypi', label: 'raspberrypi', health: { ok: true } }],
+  builds: {},
+  now: NOW
+}).home;
+const staleSeedCombo = staleSeedHome.hosts[0].combos[0];
+assert.equal(staleSeedCombo.phase, 'Idle', 'idle project with stale seed phase reads Idle');
+assert.equal(staleSeedCombo.badge.label, 'Idle', 'combo badge matches the same status');
+assert.equal(staleSeedCombo.task, 'no current task', 'idle combo has no task');
+
 // The installed Scriptable script must render every server-owned section.
 for (const text of [
   'function renderHome(w, home, offline, updatedAt)',

@@ -143,7 +143,7 @@ function buildHome(projects, options = {}) {
       projectName: project.name || project.id || '',
       model: project.activeModel || 'idle',
       runner: runnerModelText(project),
-      phase: phaseLabel(project.nextPhase),
+      phase: statusStyle(project).label,
       task: project.currentTask || 'no current task',
       badge: statusStyle(project)
     });

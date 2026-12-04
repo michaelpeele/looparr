@@ -3839,6 +3839,7 @@ function startSprintRun(project, rt, entry, options = {}) {
   entry.startedAt = Date.now();
   entry.exitCode = null;
   entry.output = '';
+  if (!rt.sprintRuns.includes(entry)) rt.sprintRuns.push(entry);
   appendLog(project.id, 'system', shortCommand(built.command, built.args));
   appendLog(project.id, 'system', `✚ Sprint implement on ${branch} in ${worktree}`);
   if (child.stdout) child.stdout.on('data', (chunk) => {
@@ -4526,8 +4527,49 @@ function eligibleProjects() {
   });
 }
 
+// Reservations are global and outlive a runtime, so a token bump or a failed
+// close path can leave a host or combo reserved with no live owner. Rebuild the
+// owner set from live work and drop anything left over; otherwise one stale
+// entry blocks every later project that needs the same host.
+function reconcileReservations() {
+  const liveHosts = new Set();
+  const liveCombos = new Set();
+  for (const project of config.projects) {
+    let rt;
+    try {
+      rt = ensureRuntime(project);
+    } catch (error) {
+      continue;
+    }
+    if (rt.starting || rt.child) {
+      if (rt.activeHost) {
+        liveHosts.add(rt.activeHost);
+        if (rt.activeRunner && rt.activeModel) {
+          liveCombos.add(comboKey(rt.activeHost, rt.activeRunner, rt.activeModel));
+        }
+      }
+      if (rt.reservedHost) liveHosts.add(rt.reservedHost);
+    }
+    for (const run of rt.sprintRuns || []) {
+      if (run.host) liveHosts.add(run.host);
+      if (run.host && run.runnerId && run.model) {
+        liveCombos.add(comboKey(run.host, run.runnerId, run.model));
+      }
+    }
+  }
+  const staleHosts = Array.from(activeHosts).filter((host) => !liveHosts.has(host));
+  const staleCombos = Array.from(activeCombos).filter((combo) => !liveCombos.has(combo));
+  for (const host of staleHosts) releaseHost(host);
+  for (const combo of staleCombos) activeCombos.delete(combo);
+  if (staleHosts.length || staleCombos.length) {
+    console.warn(`[engine] released stale reservations: hosts=${staleHosts.join(',') || 'none'} combos=${staleCombos.join(',') || 'none'}`);
+  }
+  return { staleHosts, staleCombos };
+}
+
 function tick() {
   logStore.prune(); // self-throttled to once per hour
+  reconcileReservations();
   const limit = maxWorkers();
   let running = 0;
   for (const project of config.projects) {

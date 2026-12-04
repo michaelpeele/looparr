@@ -271,6 +271,13 @@ function testEngineWiringAssertions() {
   assertOk(step.includes('sprintPending'), 'startStep routes sprint implement tasks through sprintPending');
   assertOk(step.includes('sprintValidation'), 'startStep does not mix normal steps with a validation round');
   assertOk(src.includes('sprintValidation.child.kill'), 'stop() kills the validation child');
+  assertOk(src.includes('rt.sprintRuns.push(entry)'), 'running sprint entry is tracked for worker and reservation cleanup');
+  const reconcileStart = src.indexOf('function reconcileReservations(');
+  assertOk(reconcileStart !== -1, 'reconcileReservations exists');
+  const reconcile = src.slice(reconcileStart, src.indexOf('\nfunction ', reconcileStart + 1));
+  assertOk(reconcile.includes('!liveCombos.has(combo)'), 'stale combos without a live owner are released');
+  assertOk(reconcile.includes('!liveHosts.has(host)'), 'stale hosts without a live owner are released');
+  assertOk(tick.includes('reconcileReservations()'), 'tick reconciles reservations before scheduling');
   assertOk(src.includes('sprintTaskBranchesInOrder'), 'end-of-sprint merge helper exists');
   assertOk(step.includes('nextPhase = \'seed\''), 'sprint interception reseeds the phase machine');
   assertOk(src.includes('reseedMissingHandoff(project, rt, phase)'), 'missing handoff reseed helper is wired');
